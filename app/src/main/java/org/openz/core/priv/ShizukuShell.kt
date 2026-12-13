@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import org.openz.core.archive.ArchiveFormat
+import org.openz.core.archive.ArchiveService
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.SortBy
 import org.openz.core.model.EntryKind
@@ -93,22 +94,45 @@ object ShizukuShell {
         val entries = ArrayList<FsEntry>(rawEntries.size)
         for (entry in rawEntries) {
             if (entry.name.startsWith(".") && !showHidden) continue
+            val file = File(dir, entry.name)
+            val format = if (entry.isDirectory) null else ArchiveFormat.detect(entry.name)
             entries += FsEntry(
                 name = entry.name,
-                path = File(dir, entry.name).absolutePath,
+                path = file.absolutePath,
                 isDirectory = entry.isDirectory,
                 size = if (entry.isDirectory) 0L else entry.size,
                 modified = entry.modified,
                 kind = EntryKind.of(entry.name, entry.isDirectory),
-                childCount = if (entry.isDirectory) {
-                    if (entry.childCount >= 0) entry.childCount else (File(dir, entry.name).list()?.size ?: -1)
-                } else {
-                    -1
-                },
-                format = if (entry.isDirectory) null else ArchiveFormat.detect(entry.name)
+                childCount = if (entry.isDirectory) entry.childCount else -1,
+                format = format,
+                encrypted = if (format != null && file.canRead()) ArchiveService.isEncrypted(file, format) else false
             )
         }
         return FileOps.order(entries, sortBy, ascending)
+    }
+
+    /**
+     * Counts direct children per subdirectory inside [dir] using a single `find` invocation.
+     * Returns null when Shizuku cannot read [dir].
+     */
+    fun countChildren(dir: File): Map<String, Int>? {
+        val script = "cd -- \"\$1\" 2>/dev/null || exit 1; find . -mindepth 2 -maxdepth 2 2>/dev/null"
+        val proc = exec("sh", "-c", script, "--", dir.absolutePath) ?: return null
+        val counts = HashMap<String, Int>()
+        runCatching {
+            proc.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val trimmed = line.removePrefix("./")
+                    val slash = trimmed.indexOf('/')
+                    if (slash <= 0) continue
+                    val parent = trimmed.substring(0, slash)
+                    if (parent == "." || parent == "..") continue
+                    counts[parent] = (counts[parent] ?: 0) + 1
+                }
+            }
+        }
+        runCatching { proc.waitFor() }
+        return counts
     }
 
     fun listRaw(path: String): List<ShellEntry>? {
@@ -225,22 +249,8 @@ object ShizukuShell {
             dir="${'$'}1"
             [ -d "${'$'}dir" ] && [ -r "${'$'}dir" ] || exit 1
             cd -- "${'$'}dir" || exit 1
-            for f in .* *; do
-              [ "${'$'}f" = "." ] || [ "${'$'}f" = ".." ] && continue
-              [ -e "${'$'}f" ] || [ -L "${'$'}f" ] || continue
-              meta=$(stat -L -c '%F	%s	%Y' -- "${'$'}f" 2>/dev/null) || continue
-              cnt=-1
-              if [ -d "${'$'}f" ]; then
-                cnt=0
-                for c in "${'$'}f"/.* "${'$'}f"/*; do
-                  b="${'$'}{c##*/}"
-                  [ "${'$'}b" = "." ] || [ "${'$'}b" = ".." ] && continue
-                  [ -e "${'$'}c" ] || [ -L "${'$'}c" ] || continue
-                  cnt=$((cnt + 1))
-                done
-              fi
-              printf '%s\t%s\t%s\n' "${'$'}meta" "${'$'}cnt" "${'$'}f"
-            done
+            stat -L -c '%F	%s	%Y	%n' -- .* * 2>/dev/null
+            exit 0
         """.trimIndent()
         val proc = exec("sh", "-c", script, "--", path) ?: return null
         val lines = runCatching {
@@ -253,12 +263,14 @@ object ShizukuShell {
 
     internal fun parseStatLines(lines: List<String>): List<ShellEntry> {
         val entries = ArrayList<ShellEntry>(lines.size)
+        val seen = HashSet<String>(lines.size)
         for (line in lines) {
             val parts = line.split('\t', limit = 5)
             if (parts.size < 4) continue
             val hasCount = parts.size >= 5 && parts[3].toIntOrNull() != null
             val name = if (hasCount) parts[4] else line.split('\t', limit = 4)[3]
-            if (name.isEmpty()) continue
+            if (name.isEmpty() || name == "." || name == "..") continue
+            if (!seen.add(name)) continue
             val directory = parts[0].equals("directory", ignoreCase = true)
             val count = if (hasCount && directory) (parts[3].toIntOrNull() ?: -1) else -1
             entries += ShellEntry(

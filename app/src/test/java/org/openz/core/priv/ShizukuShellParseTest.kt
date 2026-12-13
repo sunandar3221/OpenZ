@@ -39,4 +39,17 @@ class ShizukuShellParseTest {
         assertEquals(0, parsed[1].childCount)
         assertEquals(-1, parsed[2].childCount)
     }
+
+    @Test
+    fun skipsDotsAndDeduplicatesNames() {
+        val lines = listOf(
+            "directory\t4096\t1700000000\t.",
+            "directory\t4096\t1700000000\t..",
+            "directory\t4096\t1700000000\t.hidden",
+            "directory\t4096\t1700000000\t.hidden",
+            "regular file\t10\t1700000000\ta.zip"
+        )
+        val parsed = ShizukuShell.parseStatLines(lines)
+        assertEquals(listOf(".hidden", "a.zip"), parsed.map { it.name })
+    }
 }

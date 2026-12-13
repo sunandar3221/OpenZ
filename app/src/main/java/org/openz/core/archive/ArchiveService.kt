@@ -164,8 +164,12 @@ object ArchiveService {
         val result = runCatching {
             when (format) {
                 ArchiveFormat.ZIP -> {
-                    val zip = ZipFile(file)
-                    zip.isEncrypted || zip.fileHeaders.any { it.isEncrypted }
+                    try {
+                        val zip = ZipFile(file)
+                        zip.isEncrypted || zip.fileHeaders.any { it.isEncrypted }
+                    } catch (e: Exception) {
+                        isPasswordError(e)
+                    }
                 }
                 ArchiveFormat.SEVEN_ZIP -> {
                     try {
@@ -186,7 +190,11 @@ object ArchiveService {
                             isPasswordError(e)
                         }
                     } else {
-                        Archive(file).use { it.isEncrypted || it.fileHeaders?.any { h -> h.isEncrypted } == true }
+                        try {
+                            Archive(file).use { it.isEncrypted || it.fileHeaders?.any { h -> h.isEncrypted } == true }
+                        } catch (e: Exception) {
+                            isPasswordError(e)
+                        }
                     }
                 }
                 else -> false
@@ -389,8 +397,16 @@ object ArchiveService {
         else -> e
     }
 
-    private fun isPasswordError(e: Throwable): Boolean =
-        e is org.apache.commons.compress.PasswordRequiredException || isWrongPassword(e)
+    private fun isPasswordError(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is org.apache.commons.compress.PasswordRequiredException || isWrongPassword(cur)) return true
+            val cls = cur.javaClass.simpleName.lowercase()
+            if (cls.contains("password") || cls.contains("encrypt")) return true
+            cur = cur.cause
+        }
+        return false
+    }
 
     private fun isWrongPassword(e: Throwable): Boolean {
         val text = (e.message ?: "").lowercase()

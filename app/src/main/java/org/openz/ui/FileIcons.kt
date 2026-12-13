@@ -227,17 +227,17 @@ fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp, archive: Arch
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(16.dp)
+                    .size(18.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF1E1E24))
-                    .border(1.dp, Color(0xFF8C8CE0), CircleShape),
+                    .border(1.5.dp, Color(0xFFB5B0EB), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Lock,
                     contentDescription = "Encrypted",
-                    tint = Color(0xFFF5A623),
-                    modifier = Modifier.size(10.dp)
+                    tint = Color(0xFFFFB300),
+                    modifier = Modifier.size(11.dp)
                 )
             }
         }

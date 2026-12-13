@@ -222,4 +222,21 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun encryptedSevenZipDetection() {
+        val root = Files.createTempDirectory("openz-7z-pw").toFile()
+        try {
+            val src = File(root, "secret.txt").apply { writeText("top-secret") }
+            val plain7z = File(root, "plain.7z")
+            val locked7z = File(root, "locked.7z")
+            ArchiveService.create(listOf(src), plain7z, ArchiveFormat.SEVEN_ZIP, null, 5, { _, _, _ -> }, AtomicBoolean(false))
+            ArchiveService.create(listOf(src), locked7z, ArchiveFormat.SEVEN_ZIP, "pass", 5, { _, _, _ -> }, AtomicBoolean(false))
+
+            assertFalse(ArchiveService.isEncrypted(plain7z, ArchiveFormat.SEVEN_ZIP))
+            assertTrue(ArchiveService.isEncrypted(locked7z, ArchiveFormat.SEVEN_ZIP))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

@@ -273,6 +273,26 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(loading = true) }
             val entries = withContext(Dispatchers.IO) { listDir(dir, settings, privileged) }
             _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
+            if (privileged && entries != null && entries.any { it.isDirectory && it.childCount < 0 }) {
+                val counts = withContext(Dispatchers.IO) { ShizukuShell.countChildren(dir) }
+                if (!counts.isNullOrEmpty()) {
+                    _ui.update { current ->
+                        if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
+                            current
+                        } else {
+                            current.copy(
+                                entries = current.entries.map { entry ->
+                                    if (entry.isDirectory && entry.childCount < 0) {
+                                        entry.copy(childCount = counts[entry.name] ?: 0)
+                                    } else {
+                                        entry
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
             if (entries == null) {
                 message(
                     when {
