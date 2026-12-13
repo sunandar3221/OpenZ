@@ -222,7 +222,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                                 Icon(Icons.Filled.Code, contentDescription = null, tint = accentLight, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(s.githubRepo, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+                                    Text("GitHub Repository", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textColor)
                                     Text("https://github.com/sunandar3221/OpenZ", fontSize = 12.5.sp, color = accentLight)
                                 }
                                 Icon(Icons.Outlined.OpenInNew, contentDescription = null, tint = subColor, modifier = Modifier.size(18.dp))
