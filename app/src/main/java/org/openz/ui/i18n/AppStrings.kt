@@ -130,7 +130,14 @@ data class Strings(
     val destinationPath: String,
     val storagePermissionTitle: String,
     val storagePermissionBody: String,
-    val grantPermission: String
+    val grantPermission: String,
+    val openWith: String,
+    val addToFavorites: String,
+    val removeFromFavorites: String,
+    val favorites: String,
+    val addSafFolder: String,
+    val safMounts: String,
+    val paste: String
 )
 
 private val EN = Strings(
@@ -238,7 +245,14 @@ private val EN = Strings(
     destinationPath = "Destination folder",
     storagePermissionTitle = "Storage permission required",
     storagePermissionBody = "OpenZ needs access to your device storage so it can display, extract, and compress your files. Without this permission, folders will appear empty.",
-    grantPermission = "Grant storage access"
+    grantPermission = "Grant storage access",
+    openWith = "Open with…",
+    addToFavorites = "Add to favorites",
+    removeFromFavorites = "Remove from favorites",
+    favorites = "Favorites",
+    addSafFolder = "Add SAF folder…",
+    safMounts = "SAF Folders",
+    paste = "Paste"
 )
 
 private val ID = Strings(
@@ -346,7 +360,14 @@ private val ID = Strings(
     destinationPath = "Folder tujuan",
     storagePermissionTitle = "Izin penyimpanan diperlukan",
     storagePermissionBody = "OpenZ memerlukan izin akses penyimpanan agar dapat menampilkan, mengekstrak, dan mengompres berkas Anda. Tanpa izin ini, daftar berkas akan kosong.",
-    grantPermission = "Berikan izin penyimpanan"
+    grantPermission = "Berikan izin penyimpanan",
+    openWith = "Buka dengan…",
+    addToFavorites = "Tambahkan ke favorit",
+    removeFromFavorites = "Hapus dari favorit",
+    favorites = "Favorit",
+    addSafFolder = "Tambah folder SAF…",
+    safMounts = "Folder SAF",
+    paste = "Tempel"
 )
 
 private val JA = Strings(
@@ -454,7 +475,14 @@ private val JA = Strings(
     destinationPath = "保存先フォルダ",
     storagePermissionTitle = "ストレージ権限が必要です",
     storagePermissionBody = "ファイルを表示・展開・圧縮するには、デバイスのストレージへのアクセス許可が必要です。許可がない場合、フォルダは空として表示されます。",
-    grantPermission = "ストレージ権限を許可"
+    grantPermission = "ストレージ権限を許可",
+    openWith = "別のアプリで開く…",
+    addToFavorites = "お気に入りに追加",
+    removeFromFavorites = "お気に入りから削除",
+    favorites = "お気に入り",
+    addSafFolder = "SAF フォルダを追加…",
+    safMounts = "SAF フォルダ",
+    paste = "貼り付け"
 )
 
 private val KO = Strings(
@@ -562,7 +590,14 @@ private val KO = Strings(
     destinationPath = "대상 폴더",
     storagePermissionTitle = "저장소 권한이 필요합니다",
     storagePermissionBody = "파일을 표시하고 압축을 풀거나 만들려면 기기 저장소 접근 권한이 필요합니다. 권한이 없으면 폴더가 비어 있는 것처럼 보입니다.",
-    grantPermission = "저장소 권한 허용"
+    grantPermission = "저장소 권한 허용",
+    openWith = "연결 프로그램…",
+    addToFavorites = "즐겨찾기에 추가",
+    removeFromFavorites = "즐겨찾기에서 제거",
+    favorites = "즐겨찾기",
+    addSafFolder = "SAF 폴더 추가…",
+    safMounts = "SAF 폴더",
+    paste = "붙여넣기"
 )
 
 private val ES = Strings(
@@ -670,7 +705,14 @@ private val ES = Strings(
     destinationPath = "Carpeta de destino",
     storagePermissionTitle = "Se requiere permiso de almacenamiento",
     storagePermissionBody = "OpenZ necesita acceso al almacenamiento de tu dispositivo para mostrar, extraer y comprimir tus archivos. Sin este permiso, las carpetas aparecerán vacías.",
-    grantPermission = "Conceder acceso al almacenamiento"
+    grantPermission = "Conceder acceso al almacenamiento",
+    openWith = "Abrir con…",
+    addToFavorites = "Añadir a favoritos",
+    removeFromFavorites = "Quitar de favoritos",
+    favorites = "Favoritos",
+    addSafFolder = "Añadir carpeta SAF…",
+    safMounts = "Carpetas SAF",
+    paste = "Pegar"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

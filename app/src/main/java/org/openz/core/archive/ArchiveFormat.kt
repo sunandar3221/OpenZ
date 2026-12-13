@@ -36,9 +36,9 @@ enum class ArchiveFormat(
     val creatable: Boolean
         get() = canCreate
 
-    /** Only ZIP creation can encrypt; 7Z and the TAR family are written unencrypted. */
+    /** ZIP and 7Z creation support AES-256 encryption. */
     val encryptable: Boolean
-        get() = this == ZIP
+        get() = this == ZIP || this == SEVEN_ZIP
 
     companion object {
         val createFormats: List<ArchiveFormat> =
@@ -70,5 +70,26 @@ enum class ArchiveFormat(
         /** Name used when the user has not typed an extension yet. */
         fun suggestedName(format: ArchiveFormat, base: String): String =
             if (base.lowercase().endsWith(".${format.extension}")) base else "$base.${format.extension}"
+
+        /** Fallback magic-byte detection when an incoming content:// URI has no extension. */
+        fun detectByMagic(file: java.io.File): ArchiveFormat? = runCatching {
+            val buf = ByteArray(8)
+            val n = file.inputStream().use { it.read(buf) }
+            when {
+                n >= 4 && buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte() &&
+                    (buf[2] == 0x03.toByte() || buf[2] == 0x05.toByte()) -> ZIP
+                n >= 6 && buf[0] == 0x37.toByte() && buf[1] == 0x7A.toByte() &&
+                    buf[2] == 0xBC.toByte() && buf[3] == 0xAF.toByte() &&
+                    buf[4] == 0x27.toByte() && buf[5] == 0x1C.toByte() -> SEVEN_ZIP
+                n >= 4 && buf[0] == 0x52.toByte() && buf[1] == 0x61.toByte() &&
+                    buf[2] == 0x72.toByte() && buf[3] == 0x21.toByte() -> RAR
+                n >= 2 && buf[0] == 0x1F.toByte() && buf[1] == 0x8B.toByte() -> GZIP
+                n >= 6 && buf[0] == 0xFD.toByte() && buf[1] == 0x37.toByte() &&
+                    buf[2] == 0x7A.toByte() && buf[3] == 0x58.toByte() -> XZ
+                n >= 3 && buf[0] == 0x42.toByte() && buf[1] == 0x5A.toByte() &&
+                    buf[2] == 0x68.toByte() -> BZIP2
+                else -> null
+            }
+        }.getOrNull()
     }
 }

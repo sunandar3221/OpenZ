@@ -50,9 +50,9 @@ class ArchiveFormatTest {
     }
 
     @Test
-    fun onlyZipEncrypts() {
+    fun zipAndSevenZipEncrypt() {
         assertEquals(true, ArchiveFormat.ZIP.encryptable)
-        assertEquals(false, ArchiveFormat.SEVEN_ZIP.encryptable)
+        assertEquals(true, ArchiveFormat.SEVEN_ZIP.encryptable)
         assertEquals(false, ArchiveFormat.TAR_GZ.encryptable)
     }
 }

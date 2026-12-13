@@ -50,20 +50,29 @@ class SevenZipCreateTest {
         }
     }
 
-    @Test(expected = UnsupportedEncryptionException::class)
-    fun refusesSevenZipEncryption() {
+    @Test
+    fun writesAndReadsEncryptedSevenZip() {
         val root = Files.createTempDirectory("openz-7z-enc").toFile()
         try {
-            val src = File(root, "a.txt").apply { writeText("alpha") }
+            val src = File(root, "a.txt").apply { writeText("secret-alpha") }
+            val dest = File(root, "enc.7z")
             ArchiveService.create(
                 sources = listOf(src),
-                dest = File(root, "enc.7z"),
+                dest = dest,
                 format = ArchiveFormat.SEVEN_ZIP,
                 password = "secret",
                 level = 5,
                 report = { _, _, _ -> },
                 cancelled = AtomicBoolean(false)
             )
+            assertTrue(dest.exists() && dest.length() > 0)
+            SevenZFile(dest, "secret".toCharArray()).use { archive ->
+                val entry = archive.nextEntry
+                assertEquals("a.txt", entry?.name)
+                val content = ByteArray(entry!!.size.toInt())
+                archive.read(content)
+                assertEquals("secret-alpha", String(content))
+            }
         } finally {
             root.deleteRecursively()
         }

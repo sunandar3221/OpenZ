@@ -308,11 +308,6 @@ object ArchiveService {
         report: Reporter,
         cancelled: AtomicBoolean
     ) {
-        if (!password.isNullOrEmpty()) {
-            throw UnsupportedEncryptionException(
-                "7Z encryption is not supported — create the archive without a password"
-            )
-        }
         val files = ArrayList<CollectedFile>()
         for (src in sources) collectForTar(src, src.name, files, excludePath = dest.absolutePath)
         if (files.isEmpty()) error("Nothing to compress — select at least one file or folder")
@@ -327,7 +322,12 @@ object ArchiveService {
                 report(name, pct, 100)
             }
         }
-        SevenZOutputFile(dest).use { out ->
+        val sevenZOut = if (password.isNullOrEmpty()) {
+            SevenZOutputFile(dest)
+        } else {
+            SevenZOutputFile(dest, password.toCharArray())
+        }
+        sevenZOut.use { out ->
             out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
             for (item in files) {
                 if (cancelled.get()) break

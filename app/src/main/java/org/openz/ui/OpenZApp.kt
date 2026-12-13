@@ -100,6 +100,8 @@ import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.ViewList
@@ -168,6 +170,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import org.openz.core.archive.ArchiveFormat
 import org.openz.core.fs.FileOps
+import org.openz.core.fs.SafStore
 import org.openz.core.fs.SortBy
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
@@ -188,7 +191,6 @@ sealed interface AppDialog {
     data object Extract : AppDialog
     data object Storages : AppDialog
     data object Plugins : AppDialog
-    data object About : AppDialog
 }
 
 private enum class TopPopup { NONE, STORAGE, VIEW_SORT, OVERFLOW, SELECTION_MENU }
@@ -213,6 +215,7 @@ fun OpenZApp(vm: BrowserViewModel) {
     val editor by vm.editor.collectAsStateWithLifecycle()
     val pluginList by vm.plugins.collectAsStateWithLifecycle()
     val storageVolumes by vm.storageVolumes.collectAsStateWithLifecycle()
+    val safMounts by vm.safMounts.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     CompositionLocalProvider(LocalStrings provides stringsForCode(state.settings.language)) {
@@ -225,6 +228,7 @@ fun OpenZApp(vm: BrowserViewModel) {
             editor = editor,
             pluginList = pluginList,
             storageVolumes = storageVolumes,
+            safMounts = safMounts,
             context = context
         )
     }
@@ -241,12 +245,14 @@ private fun OpenZAppContent(
     editor: File?,
     pluginList: List<org.openz.core.plugin.PluginInfo>,
     storageVolumes: List<FileOps.StorageVolumeInfo>,
+    safMounts: List<SafStore.SafMount>,
     context: Context
 ) {
 
     val s = LocalStrings.current
     val snackbarHost = remember { SnackbarHostState() }
     var settingsOpen by remember { mutableStateOf(false) }
+    var aboutOpen by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<AppDialog?>(null) }
     var searching by remember { mutableStateOf(false) }
     var activeFilter by remember { mutableStateOf<SearchFilter?>(null) }
@@ -266,6 +272,9 @@ private fun OpenZAppContent(
     val saveCopyLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri -> uri?.let { vm.exportSelection(it) } }
+    val safTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> uri?.let { vm.addSafMount(it) } }
 
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -331,8 +340,8 @@ private fun OpenZAppContent(
     }
 
     val canGoBack = dialog != null || contextEntry != null || tappedFile != null || selectionActionsOpen ||
-        activePopup != TopPopup.NONE || fabMenuOpen || textView != null || settingsOpen ||
-        searching || inMultiSelect || state.inArchive || File(state.dir).parentFile != null
+        activePopup != TopPopup.NONE || fabMenuOpen || textView != null || settingsOpen || aboutOpen ||
+        searching || inMultiSelect || state.inArchive || state.inSaf || File(state.dir).parentFile != null
 
     BackHandler(enabled = canGoBack) {
         when {
@@ -344,6 +353,7 @@ private fun OpenZAppContent(
             fabMenuOpen -> fabMenuOpen = false
             textView != null -> vm.closeText()
             settingsOpen -> settingsOpen = false
+            aboutOpen -> aboutOpen = false
             searching -> {
                 searching = false
                 activeFilter = null
@@ -365,6 +375,11 @@ private fun OpenZAppContent(
             onClose = vm::closeEditor,
             onSaved = vm::editorSaved
         )
+        return
+    }
+
+    if (aboutOpen) {
+        AboutScreen(onBack = { aboutOpen = false })
         return
     }
 
@@ -466,7 +481,7 @@ private fun OpenZAppContent(
                             vm.refreshPrivilege()
                             settingsOpen = true
                         },
-                        onAbout = { dialog = AppDialog.About }
+                        onAbout = { aboutOpen = true }
                     )
                 } else if (searching) {
                     SearchTopBar(
@@ -502,7 +517,7 @@ private fun OpenZAppContent(
                             vm.refreshPrivilege()
                             settingsOpen = true
                         },
-                        onAbout = { dialog = AppDialog.About }
+                        onAbout = { aboutOpen = true }
                     )
                     SearchFilterRow(
                         active = activeFilter,
@@ -546,7 +561,7 @@ private fun OpenZAppContent(
                             vm.refreshPrivilege()
                             settingsOpen = true
                         },
-                        onAbout = { dialog = AppDialog.About }
+                        onAbout = { aboutOpen = true }
                     )
                 }
             }
@@ -561,6 +576,16 @@ private fun OpenZAppContent(
                     elevation = FloatingActionButtonDefaults.elevation(6.dp)
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = s.select)
+                }
+            } else if (!state.inArchive && state.clipboard != null) {
+                FloatingActionButton(
+                    onClick = vm::paste,
+                    shape = CircleShape,
+                    containerColor = Color(0xFF8C8CE0),
+                    contentColor = Color.White,
+                    elevation = FloatingActionButtonDefaults.elevation(6.dp)
+                ) {
+                    Icon(Icons.Filled.ContentPaste, contentDescription = s.paste)
                 }
             } else if (!state.inArchive) {
                 val rotation by animateFloatAsState(
@@ -595,17 +620,6 @@ private fun OpenZAppContent(
                             )
                             Spacer(Modifier.height(12.dp))
                         }
-                    }
-                    if (state.clipboard != null) {
-                        SmallFloatingActionButton(
-                            onClick = vm::paste,
-                            shape = CircleShape,
-                            containerColor = Color(0xFF252635),
-                            contentColor = Color(0xFFB5B0EB)
-                        ) {
-                            Icon(Icons.Filled.ContentPaste, contentDescription = "Paste")
-                        }
-                        Spacer(Modifier.height(10.dp))
                     }
                     FloatingActionButton(
                         onClick = { fabMenuOpen = !fabMenuOpen },
@@ -795,9 +809,21 @@ private fun OpenZAppContent(
                     ) {
                         StorageDropdownPanel(
                             volumes = storageVolumes,
-                            onSelect = { path ->
+                            favorites = state.settings.favorites,
+                            safMounts = safMounts,
+                            onSelectPath = { path ->
                                 activePopup = TopPopup.NONE
                                 vm.openDir(path)
+                            },
+                            onRemoveFavorite = vm::removeFavorite,
+                            onSelectSaf = { mount ->
+                                activePopup = TopPopup.NONE
+                                vm.openSafMount(mount)
+                            },
+                            onRemoveSaf = vm::removeSafMount,
+                            onAddSaf = {
+                                activePopup = TopPopup.NONE
+                                safTreeLauncher.launch(null)
                             }
                         )
                     }
@@ -908,6 +934,10 @@ private fun OpenZAppContent(
                 tappedFile = null
                 vm.click(entry)
             },
+            onOpenWith = {
+                tappedFile = null
+                vm.openWithChooser(entry.toFile())
+            },
             onEditText = {
                 tappedFile = null
                 vm.editText(entry.toFile())
@@ -960,10 +990,19 @@ private fun OpenZAppContent(
         ItemContextBottomSheet(
             entry = entry,
             inArchive = state.inArchive,
+            isFavorite = entry.isDirectory && entry.path in state.settings.favorites,
             onDismiss = { contextEntry = null },
             onOpen = {
                 contextEntry = null
                 vm.click(entry)
+            },
+            onOpenWith = {
+                contextEntry = null
+                vm.openWithChooser(entry.toFile())
+            },
+            onToggleFavorite = {
+                contextEntry = null
+                vm.toggleFavorite(entry.path)
             },
             onCompress = {
                 contextEntry = null
@@ -1079,6 +1118,7 @@ private fun OpenZAppContent(
             initialSources = state.selection.map { it.toFile() },
             onDismiss = { dialog = null },
             onConfirm = { name, format, password, level, deleteSource, sources, destDir ->
+                selectionMode = SelectionMode.NONE
                 vm.compress(name, format, password, level, deleteSource, sources, destDir)
                 dialog = null
             }
@@ -1110,7 +1150,6 @@ private fun OpenZAppContent(
             },
             onDismiss = { dialog = null }
         )
-        AppDialog.About -> AboutDialog(onDismiss = { dialog = null })
     }
 }
 
@@ -1532,8 +1571,15 @@ private fun OverflowItem(icon: ImageVector, label: String, onClick: () -> Unit) 
 @Composable
 private fun StorageDropdownPanel(
     volumes: List<FileOps.StorageVolumeInfo>,
-    onSelect: (String) -> Unit
+    favorites: Set<String>,
+    safMounts: List<SafStore.SafMount>,
+    onSelectPath: (String) -> Unit,
+    onRemoveFavorite: (String) -> Unit,
+    onSelectSaf: (SafStore.SafMount) -> Unit,
+    onRemoveSaf: (String) -> Unit,
+    onAddSaf: () -> Unit
 ) {
+    val s = LocalStrings.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1558,7 +1604,7 @@ private fun StorageDropdownPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(vol.file.absolutePath) }
+                        .clickable { onSelectPath(vol.file.absolutePath) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1580,6 +1626,73 @@ private fun StorageDropdownPanel(
                         }
                     }
                 }
+            }
+
+            if (favorites.isNotEmpty()) {
+                HorizontalDivider(color = Color(0xFF3A3A44), modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = s.favorites,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF9A9AA6),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                favorites.sorted().forEach { favPath ->
+                    val f = File(favPath)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectPath(favPath) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Star, contentDescription = null, tint = Color(0xFFF5A623), modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(f.name.ifEmpty { favPath }, fontSize = 15.sp, color = Color(0xFFF0F0F4), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(favPath, fontSize = 12.sp, color = Color(0xFF9A9AA6), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { onRemoveFavorite(favPath) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = s.removeFromFavorites, tint = Color(0xFF9A9AA6), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFF3A3A44), modifier = Modifier.padding(vertical = 4.dp))
+            if (safMounts.isNotEmpty()) {
+                Text(
+                    text = s.safMounts,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF9A9AA6),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                safMounts.forEach { mount ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectSaf(mount) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Folder, contentDescription = null, tint = Color(0xFF8C8CE0), modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text(mount.label, fontSize = 15.sp, color = Color(0xFFF0F0F4), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = { onRemoveSaf(mount.uriString) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = null, tint = Color(0xFF9A9AA6), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onAddSaf)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = Color(0xFFB5B0EB), modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(14.dp))
+                Text(s.addSafFolder, fontSize = 14.5.sp, color = Color(0xFFB5B0EB))
             }
         }
     }
@@ -1714,6 +1827,7 @@ private fun FileTapBottomSheet(
     onDismiss: () -> Unit,
     onInstall: () -> Unit,
     onViewOrOpen: () -> Unit,
+    onOpenWith: () -> Unit,
     onEditText: () -> Unit,
     onExtractHere: () -> Unit,
     onExtractToSubfolder: () -> Unit,
@@ -1794,6 +1908,9 @@ private fun FileTapBottomSheet(
                     }
                     else -> {
                         SheetActionRow(Icons.Outlined.OpenInNew, s.open, onViewOrOpen)
+                        if (!inArchive) {
+                            SheetActionRow(Icons.Filled.FileOpen, s.openWith, onOpenWith)
+                        }
                         if (entry.kind == EntryKind.TEXT && !inArchive) {
                             SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
                         }
@@ -1814,8 +1931,11 @@ private fun FileTapBottomSheet(
 private fun ItemContextBottomSheet(
     entry: FsEntry,
     inArchive: Boolean,
+    isFavorite: Boolean,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onOpenWith: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onCompress: () -> Unit,
     onInfo: () -> Unit,
     onCopy: () -> Unit,
@@ -1824,6 +1944,7 @@ private fun ItemContextBottomSheet(
     onRename: () -> Unit,
     onSelect: () -> Unit
 ) {
+    val s = LocalStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1856,9 +1977,19 @@ private fun ItemContextBottomSheet(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
                 )
                 HorizontalDivider(thickness = 1.dp, color = Color(0xFF484858))
-                SheetActionRow(Icons.Filled.FileOpen, "Open", onOpen)
+                SheetActionRow(Icons.Filled.FileOpen, s.open, onOpen)
+                if (!entry.isDirectory && !inArchive) {
+                    SheetActionRow(Icons.Outlined.OpenInNew, s.openWith, onOpenWith)
+                }
+                if (entry.isDirectory && !inArchive) {
+                    SheetActionRow(
+                        if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                        if (isFavorite) s.removeFromFavorites else s.addToFavorites,
+                        onToggleFavorite
+                    )
+                }
                 if (!inArchive) {
-                    SheetActionRow(Icons.Filled.Archive, "Compress", onCompress)
+                    SheetActionRow(Icons.Filled.Archive, s.compress, onCompress)
                 }
                 SheetActionRow(Icons.Filled.Info, "Information", onInfo)
                 if (!inArchive) {

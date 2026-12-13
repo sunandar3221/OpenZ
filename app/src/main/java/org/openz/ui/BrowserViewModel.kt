@@ -17,6 +17,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -29,6 +30,7 @@ import org.openz.core.archive.ArchiveService
 import org.openz.core.archive.PasswordRequiredException
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.ReadAccess
+import org.openz.core.fs.SafStore
 import org.openz.core.fs.SortBy
 import org.openz.core.fs.WriteAccess
 import org.openz.core.model.ArchiveNode
@@ -85,9 +87,11 @@ data class BrowserUiState(
     val clipboard: Clipboard? = null,
     val passwordPrompt: String? = null,
     val shizukuAvailable: Boolean = false,
-    val shizukuGranted: Boolean = false
+    val shizukuGranted: Boolean = false,
+    val safStack: List<Pair<String, String>> = emptyList()
 ) {
     val inArchive: Boolean get() = archive != null
+    val inSaf: Boolean get() = safStack.isNotEmpty() && archive == null
     val visibleEntries: List<FsEntry>
         get() {
             val q = query.trim()
@@ -144,13 +148,26 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val _storageVolumes = MutableStateFlow<List<FileOps.StorageVolumeInfo>>(emptyList())
     val storageVolumes = _storageVolumes.asStateFlow()
 
+    private val _safMounts = MutableStateFlow(SafStore.loadMounts(prefs))
+    val safMounts = _safMounts.asStateFlow()
+
     private val storageReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             refreshStorages()
             when (intent.action) {
-                Intent.ACTION_MEDIA_MOUNTED -> message("Storage mounted")
-                Intent.ACTION_MEDIA_UNMOUNTED, Intent.ACTION_MEDIA_REMOVED, Intent.ACTION_MEDIA_EJECT ->
-                    message("Storage removed")
+                Intent.ACTION_MEDIA_MOUNTED, UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    viewModelScope.launch {
+                        delay(800)
+                        refreshStorages()
+                        delay(1000)
+                        refreshStorages()
+                    }
+                    if (intent.action == Intent.ACTION_MEDIA_MOUNTED) message("Storage mounted")
+                }
+                Intent.ACTION_MEDIA_UNMOUNTED, Intent.ACTION_MEDIA_REMOVED, Intent.ACTION_MEDIA_EJECT,
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) message("Storage removed")
+                }
             }
         }
     }
@@ -229,6 +246,19 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(entries = archiveEntries(archive), loading = false) }
             return
         }
+        if (state.inSaf) {
+            val currentUri = Uri.parse(state.safStack.last().second)
+            val settings = state.settings
+            loadJob?.cancel()
+            loadJob = viewModelScope.launch {
+                _ui.update { it.copy(loading = true) }
+                val entries = withContext(Dispatchers.IO) {
+                    SafStore.list(context, currentUri, settings.showHidden, settings.sortBy, settings.ascending)
+                }
+                _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
+            }
+            return
+        }
         val dir = File(state.dir)
         val settings = state.settings
         val privileged = state.shizukuGranted
@@ -272,12 +302,35 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openDir(path: String) {
         _ui.update {
-            it.copy(dir = path, selected = emptySet(), archive = null, query = "")
+            it.copy(dir = path, selected = emptySet(), archive = null, safStack = emptyList(), query = "")
         }
         val dir = File(path)
         if (!_ui.value.shizukuGranted && isProtected(dir) && ShizukuShell.available()) {
             message("Android 11+ needs Shizuku to open ${dir.name}")
             ShizukuShell.requestPermission()
+        }
+        load()
+    }
+
+    fun addSafMount(uri: Uri) {
+        viewModelScope.launch {
+            val mount = withContext(Dispatchers.IO) { SafStore.addMount(context, prefs, uri) }
+            _safMounts.value = SafStore.loadMounts(prefs)
+            if (mount != null) openSafMount(mount) else message("Cannot mount folder")
+        }
+    }
+
+    fun removeSafMount(uriString: String) {
+        SafStore.removeMount(context, prefs, uriString)
+        _safMounts.value = SafStore.loadMounts(prefs)
+        if (_ui.value.safStack.firstOrNull()?.second == uriString) {
+            openDir(FileOps.defaultDir().absolutePath)
+        }
+    }
+
+    fun openSafMount(mount: SafStore.SafMount) {
+        _ui.update {
+            it.copy(selected = emptySet(), archive = null, safStack = listOf(mount.label to mount.uriString), query = "")
         }
         load()
     }
@@ -302,6 +355,15 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        if (state.inSaf) {
+            if (state.safStack.size > 1) {
+                _ui.update { it.copy(safStack = it.safStack.dropLast(1), selected = emptySet(), query = "") }
+                load()
+            } else {
+                openDir(state.dir)
+            }
+            return
+        }
         val dir = File(state.dir)
         val parent = dir.parentFile ?: return
         if (parent.absolutePath == dir.absolutePath) return
@@ -320,6 +382,18 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     EntryKind.IMAGE -> previewArchiveEntry(archive, entry)
                     EntryKind.TEXT -> openArchiveEntryAsText(archive, entry)
                     else -> openArchiveEntry(archive, entry)
+                }
+            }
+            return
+        }
+        if (state.inSaf) {
+            if (entry.isDirectory) {
+                _ui.update { it.copy(safStack = it.safStack + (entry.name to entry.path), selected = emptySet(), query = "") }
+                load()
+            } else {
+                viewModelScope.launch {
+                    val cached = withContext(Dispatchers.IO) { SafStore.copyToCache(context, Uri.parse(entry.path), entry.name) }
+                    if (cached == null) message("Cannot read ${entry.name}") else dispatchFile(cached)
                 }
             }
             return
@@ -547,17 +621,25 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             true
         }.getOrDefault(false)
 
-    fun openExternal(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val mime = mimeOf(file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
+    fun openWithChooser(file: File) {
+        withReadable(file) { readable ->
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readable)
+            }.getOrNull()
+            if (uri == null) {
+                message("Cannot share ${readable.name}")
+                return@withReadable
+            }
+            val mime = mimeOf(readable)
+            val base = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            message("No app opens ${file.name}")
+            val chooser = Intent.createChooser(base, "Open with")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!startSafely(chooser)) {
+                message("No app opens ${readable.name}")
+            }
         }
     }
 
@@ -578,24 +660,27 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun openExternal(file: File) = openWithChooser(file)
+
     private fun dispatchFile(file: File) {
-        val format = ArchiveFormat.detect(file.name)
+        val format = ArchiveFormat.detect(file.name) ?: ArchiveFormat.detectByMagic(file)
         when {
-            format != null -> openArchiveInternal(file.name, file, format, null, file.parentFile)
+            format != null -> openArchiveInternal(file.name, file, format, null, FileOps.defaultDir())
             EntryKind.of(file.name, false) == EntryKind.IMAGE -> _preview.value = file
             EntryKind.of(file.name, false) == EntryKind.TEXT -> openText(file)
-            else -> openExternal(file)
+            else -> openText(file)
         }
     }
 
     private fun copyUriToCache(uri: Uri): File? {
-        val name = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "import.bin"
+        val rawName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "import.bin"
+        val name = rawName.replace('/', '_').replace('\\', '_')
         val dir = File(context.cacheDir, "import").apply { mkdirs() }
         val target = File(dir, "${System.currentTimeMillis()}-$name")
         return runCatching {
             val input = context.contentResolver.openInputStream(uri) ?: return null
             input.use { src -> target.outputStream().use { src.copyTo(it) } }
-            target.takeIf { it.length() > 0 }
+            target.takeIf { it.exists() }
         }.getOrNull()
     }
 
@@ -644,7 +729,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ file actions
 
     fun newFolder(name: String) {
-        val dir = File(_ui.value.dir)
+        val state = _ui.value
+        if (state.inSaf) {
+            val parentUri = Uri.parse(state.safStack.last().second)
+            startTask("Creating folder", indeterminate = true) { _ ->
+                val ok = withContext(Dispatchers.IO) { SafStore.createDir(context, parentUri, name) }
+                message(if (ok) "Folder $name created" else "Cannot create folder")
+            }
+            return
+        }
+        val dir = File(state.dir)
         startTask("Creating folder", indeterminate = true) { _ ->
             val created = withContext(Dispatchers.IO) { FileOps.createDir(dir, name) }
             message("Folder ${created.name} created")
@@ -652,7 +746,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newFile(name: String) {
-        val dir = File(_ui.value.dir)
+        val state = _ui.value
+        if (state.inSaf) {
+            val parentUri = Uri.parse(state.safStack.last().second)
+            startTask("Creating file", indeterminate = true) { _ ->
+                val ok = withContext(Dispatchers.IO) { SafStore.createFile(context, parentUri, name) }
+                message(if (ok) "File $name created" else "Cannot create file")
+            }
+            return
+        }
+        val dir = File(state.dir)
         startTask("Creating file", indeterminate = true) { _ ->
             val created = withContext(Dispatchers.IO) { FileOps.createFile(dir, name) }
             message("File ${created.name} created")
@@ -660,6 +763,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun rename(entry: FsEntry, newName: String) {
+        if (_ui.value.inSaf) {
+            startTask("Renaming", indeterminate = true) { _ ->
+                val ok = withContext(Dispatchers.IO) { SafStore.rename(context, Uri.parse(entry.path), newName) }
+                _ui.update { it.copy(selected = emptySet()) }
+                message(if (ok) "Renamed to $newName" else "Rename failed")
+            }
+            return
+        }
         startTask("Renaming", indeterminate = true) { _ ->
             withContext(Dispatchers.IO) { FileOps.rename(entry.toFile(), newName) }
             _ui.update { it.copy(selected = emptySet()) }
@@ -671,6 +782,18 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val state = _ui.value
         if (state.inArchive) {
             message("Entries inside an archive are read-only")
+            return
+        }
+        if (state.inSaf) {
+            val items = state.selection
+            if (items.isEmpty()) return
+            startTask("Deleting ${items.size} item(s)", indeterminate = true) { _ ->
+                val failed = withContext(Dispatchers.IO) {
+                    items.count { !SafStore.delete(context, Uri.parse(it.path)) }
+                }
+                _ui.update { it.copy(selected = emptySet()) }
+                message(if (failed == 0) "Deleted" else "$failed item(s) failed")
+            }
             return
         }
         val files = state.selection.map { it.toFile() }
@@ -711,7 +834,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 FileOps.copyOrMove(clip.files, dest, clip.move, { d, c, t -> task.report(d, c, t) }, task.cancelled)
             }
             if (errors.isEmpty()) {
-                _ui.update { it.copy(clipboard = if (clip.move) null else it.clipboard) }
+                _ui.update { it.copy(clipboard = null) }
                 message(if (clip.move) "Moved" else "Copied")
             } else {
                 message("${errors.size} item(s) failed")
@@ -747,6 +870,20 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun setViewMode(mode: ViewMode) = applySettings(_ui.value.settings.copy(viewMode = mode), reload = false)
 
     fun setLanguage(code: String) = applySettings(_ui.value.settings.copy(language = code), reload = false)
+
+    fun toggleFavorite(path: String) {
+        val current = _ui.value.settings.favorites
+        val updated = if (path in current) current - path else current + path
+        applySettings(_ui.value.settings.copy(favorites = updated), reload = false)
+        message(if (path in updated) "Added to favorites" else "Removed from favorites")
+    }
+
+    fun removeFavorite(path: String) {
+        val current = _ui.value.settings.favorites
+        if (path in current) {
+            applySettings(_ui.value.settings.copy(favorites = current - path), reload = false)
+        }
+    }
 
     fun copySingle(entry: FsEntry, move: Boolean) {
         if (_ui.value.inArchive) {
