@@ -174,9 +174,20 @@ object ArchiveService {
                 ArchiveFormat.SEVEN_ZIP -> {
                     try {
                         SevenZFile(file).use { zf ->
-                            zf.entries.any { e ->
-                                e.contentMethods?.any { it.method == SevenZMethod.AES256SHA256 } == true
+                            var encrypted = false
+                            var entry = zf.nextEntry
+                            while (entry != null) {
+                                if (entry.contentMethods?.any { it.method == SevenZMethod.AES256SHA256 } == true) {
+                                    encrypted = true
+                                    break
+                                }
+                                if (!entry.isDirectory && entry.size > 0) {
+                                    zf.read()
+                                    break
+                                }
+                                entry = zf.nextEntry
                             }
+                            encrypted
                         }
                     } catch (e: Exception) {
                         isPasswordError(e)
@@ -444,7 +455,9 @@ object ArchiveService {
             SevenZOutputFile(dest, password.toCharArray())
         }
         sevenZOut.use { out ->
-            out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
+            if (password.isNullOrEmpty()) {
+                out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
+            }
             for (item in files) {
                 if (cancelled.get()) break
                 emitProgress(item.name)
