@@ -83,11 +83,21 @@ Arsip:
 
 Privileged access (opsional, Shizuku):
 
-- Status dan tombol izin Shizuku ada di Settings
-- Membaca folder yang ditolak ke aplikasi biasa (contoh `/data`) lewat user service
-  yang berjalan di proses shell/root
+- Status dan tombol izin Shizuku ada di Settings, plus "Test shell access" yang
+  melaporkan versi Shizuku, hasil bind user service, dan jumlah isi `Android/data`
+- Membaca folder yang ditolak ke aplikasi biasa (`Android/data`, `Android/obb`, `/data`)
+  lewat user service yang berjalan di proses shell/root
+- User service di-bind lebih awal dan diberi jeda 15 detik, supaya proses pertama
+  tidak gagal karena timeout saat Shizuku baru menyalakan service
 - Berkas yang tidak bisa dibuka langsung disalin ke cache dulu, lalu dibuka normal
 - Tanpa Shizuku semuanya tetap jalan untuk storage yang diizinkan Android
+
+## Penampil teks bawaan
+
+- Berkas `.txt`, `.md`, `.json`, `.xml`, dll. langsung tampil di OpenZ, termasuk
+  yang berasal dari dalam arsip — tidak perlu aplikasi kedua
+- Batas tampilan 2 MB, monospace, teks bisa diseleksi
+- Tombol "Open with" meneruskan berkas ke OpenZ Teks (bila terpasang) atau editor lain
 
 ## OpenZ Teks
 
@@ -99,7 +109,8 @@ Modul `:text`, aplikasi terpisah (paket `org.openz.text`, label "OpenZ Teks"):
 - Simpan ke `content://` (lewat `ACTION_CREATE_DOCUMENT`) atau ke path file
 - Menerima `ACTION_VIEW` / `ACTION_EDIT` / `ACTION_SEND` untuk `text/*`,
   `application/json`, `application/xml`, dan sejenisnya
-- OpenZ mengarahkan berkas teks (termasuk dari dalam arsip) ke OpenZ Teks bila terpasang
+- OpenZ membuka teks di penampil bawaan; "Open with" meneruskan ke OpenZ Teks,
+  jadi editor ini tetap berguna untuk menyunting dan menyimpan
 
 ## Perbedaan yang diketahui
 

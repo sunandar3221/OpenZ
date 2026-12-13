@@ -24,8 +24,8 @@ class ShellService : IShellService.Stub {
         System.exit(0)
     }
 
-    override fun list(path: String): Array<String> {
-        val files = File(path).listFiles() ?: return emptyArray()
+    override fun list(path: String): Array<String>? {
+        val files = File(path).listFiles() ?: return null
         return files.map { f ->
             val type = if (f.isDirectory) "d" else "f"
             "$type\t${f.length()}\t${f.lastModified()}\t${f.name}"

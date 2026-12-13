@@ -1,6 +1,7 @@
 package org.openz.ui
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -86,6 +87,19 @@ data class BrowserUiState(
     val selection: List<FsEntry> get() = entries.filter { it.name in selected }
 }
 
+private const val TEKS_PACKAGE = "org.openz.text"
+private const val TEKS_ACTIVITY = "org.openz.text.MainActivity"
+private const val MAX_TEXT_BYTES = 2 * 1024 * 1024
+
+/** Content shown by the built-in text viewer. */
+@Immutable
+data class TextViewState(
+    val file: File,
+    val name: String,
+    val content: String,
+    val truncated: Boolean
+)
+
 class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private val context: Context = app
@@ -105,6 +119,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val _preview = MutableStateFlow<File?>(null)
     val preview = _preview.asStateFlow()
 
+    private val _textView = MutableStateFlow<TextViewState?>(null)
+    val textView = _textView.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val messages = _messages.asSharedFlow()
 
@@ -115,12 +132,39 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshPrivilege()
         load()
+        // The Shizuku binder arrives asynchronously, usually a moment after the activity starts.
+        runCatching {
+            Shizuku.addBinderReceivedListener {
+                refreshPrivilege()
+                warmUpShell()
+            }
+        }
+        // The shell process dies when Shizuku restarts, so drop the stale binder.
+        runCatching {
+            Shizuku.addBinderDeadListener {
+                ShizukuShell.invalidate()
+                refreshPrivilege()
+            }
+        }
         // Shizuku delivers the grant/deny result asynchronously.
         runCatching {
             Shizuku.addRequestPermissionResultListener { _, _ ->
                 refreshPrivilege()
-                if (_ui.value.shizukuGranted) load()
+                warmUpShell()
             }
+        }
+        warmUpShell()
+    }
+
+    /**
+     * Starts the Shizuku user service early. Its process takes seconds to boot the first time,
+     * and doing it here means the first tap on `Android/data` does not wait for it.
+     */
+    private fun warmUpShell() {
+        if (!_ui.value.shizukuGranted) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { ShizukuShell.warmUp(context) }
+            load()
         }
     }
 
@@ -137,30 +181,61 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
         val dir = File(state.dir)
         val settings = state.settings
+        val privileged = state.shizukuGranted
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _ui.update { it.copy(loading = true) }
-            val entries = withContext(Dispatchers.IO) {
-                runCatching {
-                    FileOps.list(dir, settings.showHidden, settings.sortBy, settings.ascending)
-                }.getOrNull()
-                    ?: ShizukuShell.list(context, dir, settings.showHidden, settings.sortBy, settings.ascending)
-            }
+            val entries = withContext(Dispatchers.IO) { listDir(dir, settings, privileged) }
             _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
             if (entries == null) {
                 message(
-                    if (ShizukuShell.granted()) "Cannot list ${dir.absolutePath}"
-                    else "Access denied — grant Shizuku to browse ${dir.absolutePath}"
+                    when {
+                        ShizukuShell.available() && !ShizukuShell.granted() ->
+                            "Android 11+ blocks this folder — grant Shizuku access"
+                        ShizukuShell.granted() ->
+                            "Shell cannot list ${dir.absolutePath}: ${ShizukuShell.lastError ?: "unknown error"}"
+                        else ->
+                            "Access denied — grant Shizuku to browse ${dir.absolutePath}"
+                    }
                 )
             }
         }
+    }
+
+    /**
+     * Android 11+ hides `Android/data` and `Android/obb` from the app process but not from the
+     * Shizuku shell, and it may even hand back entries the app cannot stat. So with a granted
+     * shell the shell listing wins; app-private trees the shell cannot read fall through to the
+     * normal listing.
+     */
+    private fun listDir(dir: File, settings: Settings, privileged: Boolean): List<FsEntry>? {
+        // The shell sees protected trees; the app process does not, and can even hand back
+        // entries it cannot stat, so a successful shell listing wins.
+        if (privileged) {
+            ShizukuShell.list(context, dir, settings.showHidden, settings.sortBy, settings.ascending)
+                ?.let { return it }
+        }
+        return runCatching {
+            FileOps.list(dir, settings.showHidden, settings.sortBy, settings.ascending)
+        }.getOrNull()
     }
 
     fun openDir(path: String) {
         _ui.update {
             it.copy(dir = path, selected = emptySet(), archive = null, query = "")
         }
+        val dir = File(path)
+        if (!_ui.value.shizukuGranted && isProtected(dir) && ShizukuShell.available()) {
+            message("Android 11+ needs Shizuku to open ${dir.name}")
+            ShizukuShell.requestPermission()
+        }
         load()
+    }
+
+    /** `Android/data` and `Android/obb` are hidden from the app process on Android 11+. */
+    private fun isProtected(dir: File): Boolean {
+        val path = dir.absolutePath
+        return path.contains("/Android/data") || path.contains("/Android/obb")
     }
 
     fun up() {
@@ -202,27 +277,37 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         when {
             entry.isDirectory -> openDir(entry.path)
             entry.format != null -> openArchive(entry)
-            entry.kind == EntryKind.IMAGE -> _preview.value = entry.toFile()
+            entry.kind == EntryKind.IMAGE -> withReadable(entry.toFile()) { _preview.value = it }
             entry.kind == EntryKind.TEXT -> openText(entry.toFile())
-            else -> openExternal(entry.toFile())
+            else -> withReadable(entry.toFile()) { openExternal(it) }
+        }
+    }
+
+    /**
+     * Runs [action] with a readable local file. Files inside `Android/data`, `Android/obb` or
+     * `/data` are copied out of the Shizuku shell first, because no engine and no other app can
+     * open those paths directly.
+     */
+    private fun withReadable(file: File, action: (File) -> Unit) {
+        if (file.canRead()) {
+            action(file)
+            return
+        }
+        viewModelScope.launch {
+            val copy = withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, file) }
+            if (copy == null) {
+                message("Cannot read ${file.name} — grant Shizuku access")
+            } else {
+                action(copy)
+            }
         }
     }
 
     fun openArchive(entry: FsEntry) {
         val format = entry.format ?: return
         val source = entry.toFile()
-        if (source.canRead()) {
-            openArchiveInternal(entry.name, source, format, null, source.parentFile)
-            return
-        }
-        // A privileged path: copy it out of the shell process before any engine touches it.
-        viewModelScope.launch {
-            val readable = withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, source) }
-            if (readable == null) {
-                message("Cannot read ${entry.name} — grant Shizuku access")
-            } else {
-                openArchiveInternal(entry.name, readable, format, null, source.parentFile)
-            }
+        withReadable(source) { readable ->
+            openArchiveInternal(entry.name, readable, format, null, source.parentFile)
         }
     }
 
@@ -311,27 +396,95 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         return File(File(context.cacheDir, kind), safe).apply { mkdirs() }
     }
 
-    /** Opens a local text file with OpenZ Teks when installed. */
+    /**
+     * Opens a text file in the built-in viewer. OpenZ Teks and other editors stay one tap away
+     * through "Open with", so viewing text never depends on a second APK being installed.
+     */
     fun openText(file: File) {
+        withReadable(file) { readable ->
+            viewModelScope.launch {
+                val view = withContext(Dispatchers.IO) { readText(readable) }
+                if (view == null) {
+                    message("${readable.name} is not a text file")
+                    launchText(readable)
+                } else {
+                    _textView.value = view
+                }
+            }
+        }
+    }
+
+    fun closeText() {
+        _textView.value = null
+    }
+
+    /** "Open with" from the built-in viewer: OpenZ Teks first, then any matching editor. */
+    fun openTextExternally(file: File) {
+        withReadable(file) { launchText(it) }
+    }
+
+    private fun readText(file: File): TextViewState? {
+        val buffer = ByteArray(MAX_TEXT_BYTES + 1)
+        val read = runCatching {
+            file.inputStream().use { input ->
+                var off = 0
+                while (off < buffer.size) {
+                    val n = input.read(buffer, off, buffer.size - off)
+                    if (n < 0) break
+                    off += n
+                }
+                off
+            }
+        }.getOrNull() ?: return null
+        // A NUL byte in the sample means binary data, not text.
+        if (buffer.copyOf(minOf(read, 512)).any { it == 0.toByte() }) return null
+        val truncated = read > MAX_TEXT_BYTES
+        val bytes = buffer.copyOf(if (truncated) MAX_TEXT_BYTES else read)
+        val offset = if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) 3 else 0
+        val content = String(bytes, offset, bytes.size - offset, Charsets.UTF_8)
+        return TextViewState(file = file, name = file.name, content = content, truncated = truncated)
+    }
+
+    private fun launchText(file: File) {
         val uri = runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }.getOrNull()
         if (uri == null) {
-            openExternal(file)
+            message("Cannot share ${file.name}")
             return
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "text/plain")
+        val mime = mimeOf(file).let { if (it == "*/*") "text/plain" else it }
+        val base = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            setPackage("org.openz.text")
         }
-        try {
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            openExternal(file)
+
+        val explicit = Intent(base).setComponent(ComponentName(TEKS_PACKAGE, TEKS_ACTIVITY))
+        if (startSafely(explicit)) return
+        if (startSafely(Intent(base).setPackage(TEKS_PACKAGE))) return
+
+        val chooser = Intent.createChooser(base, "Open with")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (startSafely(chooser)) {
+            if (!isInstalled(TEKS_PACKAGE)) {
+                message("OpenZ Teks is not installed — it ships as text-release.apk in the OpenZ releases")
+            }
+            return
         }
+        message("No app opens ${file.name}")
     }
+
+    private fun startSafely(intent: Intent): Boolean =
+        runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+    private fun isInstalled(pkg: String): Boolean =
+        runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
 
     fun openExternal(file: File) {
         try {
@@ -569,8 +722,17 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
         startTask("Extracting") { task ->
             val errors = ArrayList<String>()
-            for (archive in targets) {
-                val format = ArchiveFormat.detect(archive.name) ?: continue
+            for (target in targets) {
+                val format = ArchiveFormat.detect(target.name) ?: continue
+                val archive = if (target.canRead()) {
+                    target
+                } else {
+                    withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, target) }
+                }
+                if (archive == null) {
+                    errors += "${target.name}: cannot read"
+                    continue
+                }
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         ArchiveService.extract(archive, format, password ?: archiveState?.password, destDir,
@@ -622,6 +784,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun requestShizuku() {
         ShizukuShell.requestPermission()
+    }
+
+    /** Diagnostics for the Settings screen: does the shell actually see the protected dirs? */
+    fun testShizuku() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { ShizukuShell.probe(context) }
+            message(result)
+            refreshPrivilege()
+            load()
+        }
     }
 
     // ------------------------------------------------------------------ extras

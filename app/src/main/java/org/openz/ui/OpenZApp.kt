@@ -116,6 +116,7 @@ fun OpenZApp(vm: BrowserViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val preview by vm.preview.collectAsStateWithLifecycle()
+    val textView by vm.textView.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val snackbarHost = remember { SnackbarHostState() }
@@ -155,12 +156,13 @@ fun OpenZApp(vm: BrowserViewModel) {
         }
     }
 
-    val canGoBack = dialog != null || settingsOpen || searching ||
+    val canGoBack = dialog != null || textView != null || settingsOpen || searching ||
         state.selected.isNotEmpty() || state.inArchive || File(state.dir).parentFile != null
 
     BackHandler(enabled = canGoBack) {
         when {
             dialog != null -> dialog = null
+            textView != null -> vm.closeText()
             settingsOpen -> settingsOpen = false
             searching -> {
                 searching = false
@@ -181,7 +183,8 @@ fun OpenZApp(vm: BrowserViewModel) {
             onAmoled = vm::setAmoled,
             onConfirmDelete = vm::setConfirmDelete,
             onLevel = vm::setCompressionLevel,
-            onRequestShizuku = vm::requestShizuku
+            onRequestShizuku = vm::requestShizuku,
+            onTestShizuku = vm::testShizuku
         )
         return
     }
@@ -323,6 +326,14 @@ fun OpenZApp(vm: BrowserViewModel) {
 
     preview?.let { file ->
         ImageViewerDialog(file = file, name = file.name, onDismiss = vm::closePreview)
+    }
+
+    textView?.let { view ->
+        TextViewerDialog(
+            view = view,
+            onDismiss = vm::closeText,
+            onOpenWith = { vm.openTextExternally(view.file) }
+        )
     }
 
     progress?.let { ProgressDialog(it, onCancel = vm::cancelTask) }

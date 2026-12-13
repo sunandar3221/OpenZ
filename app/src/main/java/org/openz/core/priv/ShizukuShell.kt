@@ -39,12 +39,31 @@ object ShizukuShell {
     fun invalidate() {
         synchronized(this) {
             service = null
+            retryAfterMs = 0L
         }
     }
 
+    /** Binds the user service ahead of the first protected-path listing. */
+    fun warmUp(context: Context) {
+        if (System.currentTimeMillis() < retryAfterMs) return
+        service(context)
+    }
+
+    /** Human-readable reason for the last failure, shown by the Settings diagnostics. */
+    @Volatile
+    var lastError: String? = null
+        private set
+
     /** Children of [dir] as seen by the shell, or null when unavailable. */
     fun list(context: Context, dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry>? {
-        val raw = runCatching { service(context)?.list(dir.absolutePath) }.getOrNull() ?: return null
+        val api = service(context) ?: return null
+        val raw = runCatching { api.list(dir.absolutePath) }
+            .onFailure { lastError = it.message ?: it.javaClass.simpleName }
+            .getOrNull()
+        if (raw == null) {
+            lastError = "cannot read ${dir.absolutePath}"
+            return null
+        }
         val entries = ArrayList<FsEntry>(raw.size)
         for (line in raw) {
             val parts = line.split('\t', limit = 4)
@@ -86,8 +105,9 @@ object ShizukuShell {
     // ------------------------------------------------------------------ binding
 
     private const val REQUEST_CODE = 7711
-    private const val BIND_TIMEOUT_MS = 6000L
-    private const val SERVICE_VERSION = 1
+    private const val BIND_TIMEOUT_MS = 15000L
+    private const val RETRY_DELAY_MS = 30000L
+    private const val SERVICE_VERSION = 2
 
     @Volatile
     private var service: IShellService? = null
@@ -95,9 +115,33 @@ object ShizukuShell {
     @Volatile
     private var connection: ServiceConnection? = null
 
+    /** Back off after a failed bind so every directory tap does not block for the timeout. */
+    @Volatile
+    private var retryAfterMs = 0L
+
+    /** One-line report used by Settings > "Test shell access". */
+    fun probe(context: Context): String {
+        if (!available()) return "Shizuku is not running"
+        val version = runCatching { Shizuku.getVersion() }.getOrDefault(-1)
+        if (!granted()) return "Shizuku v$version is running, API permission not granted"
+        val api = service(context)
+            ?: return "Shizuku v$version, permission OK, user service failed (${lastError ?: "unknown"})"
+        val dir = File(android.os.Environment.getExternalStorageDirectory(), "Android/data")
+        val count = runCatching { api.list(dir.absolutePath)?.size ?: -1 }.getOrDefault(-1)
+        return if (count < 0) {
+            "Shizuku v$version, service OK, shell could not list Android/data"
+        } else {
+            "Shizuku v$version, service OK, Android/data has $count item(s)"
+        }
+    }
+
     private fun service(context: Context): IShellService? {
         service?.let { return it }
-        if (!granted()) return null
+        if (!granted()) {
+            lastError = "permission denied"
+            return null
+        }
+        if (System.currentTimeMillis() < retryAfterMs) return null
         synchronized(this) {
             service?.let { return it }
             val ref = AtomicReference<IShellService?>(null)
@@ -105,6 +149,7 @@ object ShizukuShell {
             val conn = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                     val api = if (binder != null && binder.pingBinder()) IShellService.Stub.asInterface(binder) else null
+                    if (api == null) lastError = "empty binder"
                     ref.set(api)
                     service = api
                     latch.countDown()
@@ -112,19 +157,31 @@ object ShizukuShell {
 
                 override fun onServiceDisconnected(name: ComponentName?) {
                     service = null
+                    lastError = "service disconnected"
                     latch.countDown()
                 }
             }
-            return try {
-                if (Shizuku.getVersion() < 10) return null
+            val result = try {
+                if (Shizuku.getVersion() < 10) {
+                    lastError = "Shizuku 10+ required"
+                    return null
+                }
                 Shizuku.bindUserService(args(context), conn)
-                latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                val api = ref.get()
-                if (api != null) connection = conn
-                api
+                if (!latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    lastError = "bind timed out"
+                }
+                ref.get()
             } catch (t: Throwable) {
+                lastError = t.message ?: t.javaClass.simpleName
                 null
             }
+            if (result != null) {
+                connection = conn
+                retryAfterMs = 0L
+            } else {
+                retryAfterMs = System.currentTimeMillis() + RETRY_DELAY_MS
+            }
+            return result
         }
     }
 

@@ -46,7 +46,8 @@ fun SettingsScreen(
     onAmoled: (Boolean) -> Unit,
     onConfirmDelete: (Boolean) -> Unit,
     onLevel: (Int) -> Unit,
-    onRequestShizuku: () -> Unit
+    onRequestShizuku: () -> Unit,
+    onTestShizuku: () -> Unit
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -113,9 +114,9 @@ fun SettingsScreen(
                 Text(
                     when {
                         !shizukuAvailable ->
-                            "Shizuku is not running. Install or start Shizuku to browse protected paths such as /data."
+                            "Shizuku is not running. Install or start Shizuku, then grant access. Android 11+ requires it to open Android/data and Android/obb."
                         shizukuGranted ->
-                            "Access granted. Protected paths like /data can be browsed and opened."
+                            "Access granted. Protected paths like Android/data, Android/obb and /data are listed through the shell."
                         else ->
                             "Shizuku is running. Grant the API permission to browse protected paths."
                     },
@@ -125,10 +126,13 @@ fun SettingsScreen(
                 if (shizukuAvailable && !shizukuGranted) {
                     TextButton(onClick = onRequestShizuku) { Text("Grant Shizuku access") }
                 }
+                if (shizukuGranted) {
+                    TextButton(onClick = onTestShizuku) { Text("Test shell access") }
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.1.0", fontSize = 15.sp)
+                Text("OpenZ 1.1.1", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",
