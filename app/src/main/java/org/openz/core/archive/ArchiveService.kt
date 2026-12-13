@@ -289,12 +289,22 @@ object ArchiveService {
                 }
                 out.putArchiveEntry(entry)
                 if (!directory) {
-                    file.inputStream().use { it.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                    file.inputStream().use { input -> copyInto(input, out) }
                 }
                 out.closeArchiveEntry()
             }
         }
         WriteAccess.touch(dest, System.currentTimeMillis())
+    }
+
+    /** `SevenZOutputFile` is not an `OutputStream`, so `copyTo` does not apply. */
+    private fun copyInto(input: InputStream, out: SevenZOutputFile) {
+        val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
     }
 
     private fun openSevenZip(
