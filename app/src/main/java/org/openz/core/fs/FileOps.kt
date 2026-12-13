@@ -128,9 +128,9 @@ object FileOps {
                 size = if (directory) 0L else f.length(),
                 modified = f.lastModified(),
                 kind = EntryKind.of(f.name, directory),
-                childCount = if (directory) (f.list()?.size ?: -1) else -1,
+                childCount = -1,
                 format = format,
-                encrypted = if (format != null) ArchiveService.isEncrypted(f, format) else false
+                encrypted = if (format != null) (ArchiveService.isEncryptedCached(f, format) ?: false) else false
             )
         }
         return order(entries, sortBy, ascending)

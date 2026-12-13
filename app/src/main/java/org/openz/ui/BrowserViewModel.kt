@@ -17,7 +17,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -273,22 +275,113 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(loading = true) }
             val entries = withContext(Dispatchers.IO) { listDir(dir, settings, privileged) }
             _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
-            if (privileged && entries != null && entries.any { it.isDirectory && it.childCount < 0 }) {
-                val counts = withContext(Dispatchers.IO) { ShizukuShell.countChildren(dir) }
-                if (!counts.isNullOrEmpty()) {
-                    _ui.update { current ->
-                        if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
-                            current
-                        } else {
-                            current.copy(
-                                entries = current.entries.map { entry ->
-                                    if (entry.isDirectory && entry.childCount < 0) {
-                                        entry.copy(childCount = counts[entry.name] ?: 0)
-                                    } else {
-                                        entry
+            if (entries != null && entries.isNotEmpty()) {
+                coroutineScope {
+                    val missingDirCounts = entries.filter { it.isDirectory && it.childCount < 0 }
+                    if (missingDirCounts.isNotEmpty()) {
+                        launch(Dispatchers.IO) {
+                            val useShell = privileged && (isProtected(dir) || dir.absolutePath.startsWith("/data") || !dir.canRead())
+                            if (useShell) {
+                                val counts = ShizukuShell.countChildren(dir)
+                                if (!counts.isNullOrEmpty()) {
+                                    _ui.update { current ->
+                                        if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
+                                            current
+                                        } else {
+                                            current.copy(
+                                                entries = current.entries.map { entry ->
+                                                    if (entry.isDirectory && entry.childCount < 0) {
+                                                        entry.copy(childCount = counts[entry.name] ?: 0)
+                                                    } else {
+                                                        entry
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
                                 }
-                            )
+                            } else {
+                                val batch = HashMap<String, Int>()
+                                for (entry in missingDirCounts) {
+                                    ensureActive()
+                                    batch[entry.path] = File(entry.path).list()?.size ?: 0
+                                    if (batch.size >= 25) {
+                                        val snapshot = HashMap(batch)
+                                        batch.clear()
+                                        _ui.update { current ->
+                                            if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
+                                                current
+                                            } else {
+                                                current.copy(
+                                                    entries = current.entries.map { item ->
+                                                        val cnt = snapshot[item.path]
+                                                        if (cnt != null) item.copy(childCount = cnt) else item
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (batch.isNotEmpty()) {
+                                    _ui.update { current ->
+                                        if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
+                                            current
+                                        } else {
+                                            current.copy(
+                                                entries = current.entries.map { item ->
+                                                    val cnt = batch[item.path]
+                                                    if (cnt != null) item.copy(childCount = cnt) else item
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val probeArchives = entries.filter {
+                        !it.isDirectory && it.format != null && !it.encrypted &&
+                            ArchiveService.shouldProbeEncryption(it.name)
+                    }
+                    if (probeArchives.isNotEmpty()) {
+                        launch(Dispatchers.IO) {
+                            val encryptedPaths = HashSet<String>()
+                            for (entry in probeArchives) {
+                                ensureActive()
+                                val fmt = entry.format ?: continue
+                                if (ArchiveService.isEncrypted(File(entry.path), fmt)) {
+                                    encryptedPaths += entry.path
+                                    if (encryptedPaths.size >= 10) {
+                                        val snapshot = HashSet(encryptedPaths)
+                                        encryptedPaths.clear()
+                                        _ui.update { current ->
+                                            if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
+                                                current
+                                            } else {
+                                                current.copy(
+                                                    entries = current.entries.map { item ->
+                                                        if (item.path in snapshot) item.copy(encrypted = true) else item
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (encryptedPaths.isNotEmpty()) {
+                                _ui.update { current ->
+                                    if (current.dir != dir.absolutePath || current.archive != null || current.inSaf) {
+                                        current
+                                    } else {
+                                        current.copy(
+                                            entries = current.entries.map { item ->
+                                                if (item.path in encryptedPaths) item.copy(encrypted = true) else item
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

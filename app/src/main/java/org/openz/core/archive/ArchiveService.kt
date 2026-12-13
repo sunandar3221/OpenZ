@@ -155,9 +155,22 @@ object ArchiveService {
 
     private val encryptedCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
+    fun shouldProbeEncryption(fileName: String): Boolean {
+        val n = fileName.lowercase()
+        return n.endsWith(".zip") || n.endsWith(".7z") || n.endsWith(".rar") || n.endsWith(".r00")
+    }
+
+    fun isEncryptedCached(file: File, format: ArchiveFormat?): Boolean? {
+        if (format != ArchiveFormat.ZIP && format != ArchiveFormat.SEVEN_ZIP && format != ArchiveFormat.RAR) return false
+        if (!shouldProbeEncryption(file.name)) return false
+        val key = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+        return encryptedCache[key]
+    }
+
     fun isEncrypted(file: File, format: ArchiveFormat): Boolean {
         if (!file.isFile || !file.canRead() || file.length() < 4L) return false
         if (format != ArchiveFormat.ZIP && format != ArchiveFormat.SEVEN_ZIP && format != ArchiveFormat.RAR) return false
+        if (!shouldProbeEncryption(file.name)) return false
         val key = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
         encryptedCache[key]?.let { return it }
         if (encryptedCache.size > 2000) encryptedCache.clear()

@@ -105,7 +105,7 @@ object ShizukuShell {
                 kind = EntryKind.of(entry.name, entry.isDirectory),
                 childCount = if (entry.isDirectory) entry.childCount else -1,
                 format = format,
-                encrypted = if (format != null && file.canRead()) ArchiveService.isEncrypted(file, format) else false
+                encrypted = if (format != null) (ArchiveService.isEncryptedCached(file, format) ?: false) else false
             )
         }
         return FileOps.order(entries, sortBy, ascending)
