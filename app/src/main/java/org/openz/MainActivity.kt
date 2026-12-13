@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val state by vm.ui.collectAsStateWithLifecycle()
-            OpenZTheme(amoled = state.settings.amoled) {
+            OpenZTheme(themeMode = state.settings.themeMode) {
                 OpenZApp(vm)
             }
         }

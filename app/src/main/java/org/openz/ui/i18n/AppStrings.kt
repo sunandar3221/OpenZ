@@ -137,7 +137,18 @@ data class Strings(
     val favorites: String,
     val addSafFolder: String,
     val safMounts: String,
-    val paste: String
+    val paste: String,
+    val themeTitle: String,
+    val themeSystem: String,
+    val themeLight: String,
+    val themeDark: String,
+    val themeAmoled: String,
+    val savedPasswordsTitle: String,
+    val savedPasswordsSub: (Int) -> String,
+    val savePassword: String,
+    val addPassword: String,
+    val clearAll: String,
+    val addFileToArchive: String
 )
 
 private val EN = Strings(
@@ -252,7 +263,18 @@ private val EN = Strings(
     favorites = "Favorites",
     addSafFolder = "Add SAF folder…",
     safMounts = "SAF Folders",
-    paste = "Paste"
+    paste = "Paste",
+    themeTitle = "Theme",
+    themeSystem = "System default",
+    themeLight = "Light",
+    themeDark = "Dark",
+    themeAmoled = "AMOLED Black",
+    savedPasswordsTitle = "Saved passwords",
+    savedPasswordsSub = { "$it password(s) stored for auto-unlock" },
+    savePassword = "Save password",
+    addPassword = "Add password",
+    clearAll = "Clear all",
+    addFileToArchive = "Add file to archive"
 )
 
 private val ID = Strings(
@@ -367,7 +389,18 @@ private val ID = Strings(
     favorites = "Favorit",
     addSafFolder = "Tambah folder SAF…",
     safMounts = "Folder SAF",
-    paste = "Tempel"
+    paste = "Tempel",
+    themeTitle = "Tema",
+    themeSystem = "Ikuti sistem",
+    themeLight = "Terang",
+    themeDark = "Gelap",
+    themeAmoled = "Hitam AMOLED",
+    savedPasswordsTitle = "Kata sandi tersimpan",
+    savedPasswordsSub = { "$it kata sandi tersimpan untuk buka otomatis" },
+    savePassword = "Simpan kata sandi",
+    addPassword = "Tambah kata sandi",
+    clearAll = "Hapus semua",
+    addFileToArchive = "Tambah berkas ke arsip"
 )
 
 private val JA = Strings(
@@ -482,7 +515,18 @@ private val JA = Strings(
     favorites = "お気に入り",
     addSafFolder = "SAF フォルダを追加…",
     safMounts = "SAF フォルダ",
-    paste = "貼り付け"
+    paste = "貼り付け",
+    themeTitle = "テーマ",
+    themeSystem = "システムに従う",
+    themeLight = "ライト",
+    themeDark = "ダーク",
+    themeAmoled = "AMOLED ブラック",
+    savedPasswordsTitle = "保存済みパスワード",
+    savedPasswordsSub = { "$it 件のパスワードを保存中（自動解除用）" },
+    savePassword = "パスワードを保存",
+    addPassword = "パスワードを追加",
+    clearAll = "すべて削除",
+    addFileToArchive = "アーカイブにファイルを追加"
 )
 
 private val KO = Strings(
@@ -597,7 +641,18 @@ private val KO = Strings(
     favorites = "즐겨찾기",
     addSafFolder = "SAF 폴더 추가…",
     safMounts = "SAF 폴더",
-    paste = "붙여넣기"
+    paste = "붙여넣기",
+    themeTitle = "테마",
+    themeSystem = "시스템 기본값",
+    themeLight = "라이트",
+    themeDark = "다크",
+    themeAmoled = "AMOLED 블랙",
+    savedPasswordsTitle = "저장된 비밀번호",
+    savedPasswordsSub = { "자동 잠금 해제용 비밀번호 ${it}개 저장됨" },
+    savePassword = "비밀번호 저장",
+    addPassword = "비밀번호 추가",
+    clearAll = "모두 지우기",
+    addFileToArchive = "압축 파일에 파일 추가"
 )
 
 private val ES = Strings(
@@ -712,7 +767,18 @@ private val ES = Strings(
     favorites = "Favoritos",
     addSafFolder = "Añadir carpeta SAF…",
     safMounts = "Carpetas SAF",
-    paste = "Pegar"
+    paste = "Pegar",
+    themeTitle = "Tema",
+    themeSystem = "Predeterminado del sistema",
+    themeLight = "Claro",
+    themeDark = "Oscuro",
+    themeAmoled = "Negro AMOLED",
+    savedPasswordsTitle = "Contraseñas guardadas",
+    savedPasswordsSub = { "$it contraseña(s) guardada(s) para desbloqueo automático" },
+    savePassword = "Guardar contraseña",
+    addPassword = "Añadir contraseña",
+    clearAll = "Borrar todo",
+    addFileToArchive = "Añadir archivo al archivo"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

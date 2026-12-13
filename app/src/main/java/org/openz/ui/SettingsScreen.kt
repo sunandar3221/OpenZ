@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,6 +21,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -37,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.openz.data.Settings
+import org.openz.data.ThemeMode
 import org.openz.ui.i18n.AppLanguage
 import org.openz.ui.i18n.LocalStrings
 import org.openz.ui.i18n.resolveLanguage
@@ -50,15 +53,19 @@ fun SettingsScreen(
     shizukuGranted: Boolean,
     onBack: () -> Unit,
     onShowHidden: () -> Unit,
-    onAmoled: (Boolean) -> Unit,
+    onThemeMode: (ThemeMode) -> Unit,
     onConfirmDelete: (Boolean) -> Unit,
     onLevel: (Int) -> Unit,
     onLanguage: (String) -> Unit,
+    onAddPassword: (String) -> Unit,
+    onClearPasswords: () -> Unit,
     onRequestShizuku: () -> Unit,
     onTestShizuku: () -> Unit
 ) {
     val s = LocalStrings.current
     var langMenu by remember { mutableStateOf(false) }
+    var themeMenu by remember { mutableStateOf(false) }
+    var addPwDialog by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -86,12 +93,39 @@ fun SettingsScreen(
                 onChecked = { onShowHidden() }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-            SettingSwitch(
-                title = s.amoledTitle,
-                subtitle = s.amoledSub,
-                checked = settings.amoled,
-                onChecked = onAmoled
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { themeMenu = true }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                val themeLabel = when (settings.themeMode) {
+                    ThemeMode.SYSTEM -> s.themeSystem
+                    ThemeMode.LIGHT -> s.themeLight
+                    ThemeMode.DARK -> s.themeDark
+                    ThemeMode.AMOLED -> s.themeAmoled
+                }
+                Column {
+                    Text(s.themeTitle, fontSize = 15.sp)
+                    Text(themeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = themeMenu, onDismissRequest = { themeMenu = false }) {
+                    listOf(
+                        ThemeMode.SYSTEM to s.themeSystem,
+                        ThemeMode.LIGHT to s.themeLight,
+                        ThemeMode.DARK to s.themeDark,
+                        ThemeMode.AMOLED to s.themeAmoled
+                    ).forEach { (mode, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                themeMenu = false
+                                onThemeMode(mode)
+                            }
+                        )
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             SettingSwitch(
                 title = s.confirmDeleteTitle,
@@ -184,8 +218,23 @@ fun SettingsScreen(
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(s.savedPasswordsTitle, fontSize = 15.sp)
+                Text(
+                    s.savedPasswordsSub(settings.savedPasswords.size),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row {
+                    TextButton(onClick = { addPwDialog = true }) { Text(s.addPassword) }
+                    if (settings.savedPasswords.isNotEmpty()) {
+                        TextButton(onClick = onClearPasswords) { Text(s.clearAll) }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.6.1", fontSize = 15.sp)
+                Text("OpenZ 1.7.0", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",
@@ -200,6 +249,33 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+    if (addPwDialog) {
+        var pw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addPwDialog = false },
+            title = { Text(s.addPassword) },
+            text = {
+                OutlinedTextField(
+                    value = pw,
+                    onValueChange = { pw = it },
+                    singleLine = true,
+                    label = { Text("Password") }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (pw.isNotEmpty()) onAddPassword(pw)
+                        addPwDialog = false
+                    },
+                    enabled = pw.isNotEmpty()
+                ) { Text(s.ok) }
+            },
+            dismissButton = {
+                TextButton(onClick = { addPwDialog = false }) { Text(s.cancel) }
+            }
+        )
     }
 }
 

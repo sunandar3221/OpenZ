@@ -40,6 +40,7 @@ import org.openz.core.plugin.PluginInfo
 import org.openz.core.plugin.PluginManager
 import org.openz.core.priv.ShizukuShell
 import org.openz.data.Settings
+import org.openz.data.ThemeMode
 import org.openz.data.ViewMode
 import rikka.shizuku.Shizuku
 import java.io.File
@@ -111,7 +112,9 @@ data class TextViewState(
     val content: String,
     val truncated: Boolean,
     /** Set when [file] is a cache copy of a protected file; saves are pushed back here. */
-    val origin: File? = null
+    val origin: File? = null,
+    /** Set when [file] was extracted from a writable ZIP archive; saves update the archive. */
+    val archiveEntry: Pair<ArchiveState, String>? = null
 )
 
 class BrowserViewModel(app: Application) : AndroidViewModel(app) {
@@ -141,6 +144,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Original path when [editor] holds a cache copy of a protected file. */
     private var editorOrigin: File? = null
+    /** Open ZIP archive + entry path when editing a file inside an archive. */
+    private var editorArchiveTarget: Pair<ArchiveState, String>? = null
 
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
     val plugins = _plugins.asStateFlow()
@@ -446,16 +451,35 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         sourceDir: File?
     ) {
         startTask("Opening $displayName", indeterminate = true) { task ->
+            var usedPassword = password
             val nodes = try {
                 withContext(Dispatchers.IO) {
                     ArchiveService.open(file, format, password, { d, c, t -> task.report(d, c, t) }, task.cancelled)
                 }
             } catch (e: PasswordRequiredException) {
-                pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
-                _ui.update { it.copy(passwordPrompt = "Password for $displayName") }
-                return@startTask
+                var unlocked: List<org.openz.core.model.ArchiveNode>? = null
+                if (password == null) {
+                    for (savedPw in _ui.value.settings.savedPasswords) {
+                        val attempt = withContext(Dispatchers.IO) {
+                            runCatching {
+                                ArchiveService.open(file, format, savedPw, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                            }.getOrNull()
+                        }
+                        if (attempt != null) {
+                            unlocked = attempt
+                            usedPassword = savedPw
+                            break
+                        }
+                    }
+                }
+                if (unlocked == null) {
+                    pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
+                    _ui.update { it.copy(passwordPrompt = "Password for $displayName") }
+                    return@startTask
+                }
+                unlocked
             }
-            val archive = ArchiveState(file, displayName, format, password, nodes, "", sourceDir)
+            val archive = ArchiveState(file, displayName, format, usedPassword, nodes, "", sourceDir)
             _ui.update {
                 it.copy(
                     archive = archive,
@@ -502,7 +526,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     ArchiveService.extractEntry(archive.file, archive.format, archive.password, entry.path, target)
                 }.getOrDefault(false)
             }
-            if (ok && target.exists()) openText(target) else message("Cannot extract ${entry.name}")
+            if (ok && target.exists()) {
+                openText(target, if (archive.format == ArchiveFormat.ZIP) archive to entry.path else null)
+            } else {
+                message("Cannot extract ${entry.name}")
+            }
         }
     }
 
@@ -527,7 +555,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
      * Opens a text file in the built-in viewer. The editor and external apps stay one tap away,
      * so viewing text never depends on another APK being installed.
      */
-    fun openText(file: File) {
+    fun openText(file: File, archiveEntry: Pair<ArchiveState, String>? = null) {
         withReadable(file) { readable ->
             viewModelScope.launch {
                 val view = withContext(Dispatchers.IO) { readText(readable) }
@@ -535,7 +563,10 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     message("${readable.name} is not a text file")
                     openTextExternally(readable)
                 } else {
-                    _textView.value = if (readable == file) view else view.copy(origin = file)
+                    _textView.value = view.copy(
+                        origin = if (readable == file) null else file,
+                        archiveEntry = archiveEntry
+                    )
                 }
             }
         }
@@ -549,19 +580,39 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
      * Opens the built-in editor for [file]. [origin] is the real path when [file] is only a cache
      * copy, so a successful save can be written back through the shell.
      */
-    fun editText(file: File, origin: File? = null) {
+    fun editText(file: File, origin: File? = null, archiveEntry: Pair<ArchiveState, String>? = null) {
         _textView.value = null
         editorOrigin = origin
+        editorArchiveTarget = archiveEntry
         _editor.value = file
     }
 
     fun closeEditor() {
         _editor.value = null
         editorOrigin = null
+        editorArchiveTarget = null
     }
 
-    /** The editor saved [saved]; copy it over the original protected file. */
+    /** The editor saved [saved]; copy it over the original protected file or update the open ZIP. */
     fun editorSaved(saved: File) {
+        val archiveTarget = editorArchiveTarget
+        if (archiveTarget != null) {
+            val (archive, entryPath) = archiveTarget
+            viewModelScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        ArchiveService.updateZipEntry(archive.file, entryPath, saved, archive.password)
+                    }.isSuccess
+                }
+                if (ok) {
+                    reloadOpenArchive()
+                    message("Updated ${saved.name} in ${archive.name}")
+                } else {
+                    message("Cannot update ${archive.name}")
+                }
+            }
+            return
+        }
         val origin = editorOrigin ?: return
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { FileOps.writeBackTo(saved, origin) }
@@ -570,6 +621,17 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 else "Cannot write ${origin.name} — grant Shizuku access"
             )
         }
+    }
+
+    private suspend fun reloadOpenArchive() {
+        val archive = _ui.value.archive ?: return
+        val nodes = withContext(Dispatchers.IO) {
+            runCatching {
+                ArchiveService.open(archive.file, archive.format, archive.password, { _, _, _ -> }, AtomicBoolean(false))
+            }.getOrNull()
+        } ?: return
+        val updated = archive.copy(nodes = nodes)
+        _ui.update { it.copy(archive = updated, entries = archiveEntries(updated)) }
     }
 
     /** "Open with" from the built-in viewer: any editor the user has installed. */
@@ -783,8 +845,22 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteSelection() {
         val state = _ui.value
-        if (state.inArchive) {
-            message("Entries inside an archive are read-only")
+        val archive = state.archive
+        if (archive != null) {
+            if (archive.format != ArchiveFormat.ZIP) {
+                message("Only ZIP archives can be modified")
+                return
+            }
+            val paths = state.selection.map { it.path }
+            if (paths.isEmpty()) return
+            startTask("Deleting ${paths.size} item(s)", indeterminate = true) { _ ->
+                withContext(Dispatchers.IO) {
+                    ArchiveService.deleteZipEntries(archive.file, paths, archive.password)
+                }
+                _ui.update { it.copy(selected = emptySet()) }
+                reloadOpenArchive()
+                message("Deleted from ${archive.name}")
+            }
             return
         }
         if (state.inSaf) {
@@ -864,7 +940,51 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setAmoled(amoled: Boolean) = applySettings(_ui.value.settings.copy(amoled = amoled), reload = false)
+    fun setAmoled(amoled: Boolean) = setThemeMode(if (amoled) ThemeMode.AMOLED else ThemeMode.DARK)
+
+    fun setThemeMode(mode: ThemeMode) = applySettings(
+        _ui.value.settings.copy(themeMode = mode, amoled = mode == ThemeMode.AMOLED),
+        reload = false
+    )
+
+    fun addSavedPassword(pw: String) {
+        if (pw.isEmpty()) return
+        val updated = _ui.value.settings.savedPasswords + pw
+        applySettings(_ui.value.settings.copy(savedPasswords = updated), reload = false)
+    }
+
+    fun clearSavedPasswords() {
+        applySettings(_ui.value.settings.copy(savedPasswords = emptySet()), reload = false)
+    }
+
+    fun addFileToOpenArchive(uri: Uri) {
+        val archive = _ui.value.archive ?: return
+        if (archive.format != ArchiveFormat.ZIP) {
+            message("Only ZIP archives can be modified")
+            return
+        }
+        startTask("Adding to ${archive.name}", indeterminate = true) { _ ->
+            val cached = withContext(Dispatchers.IO) { copyUriToCache(uri) }
+            if (cached == null) {
+                message("Cannot read file")
+                return@startTask
+            }
+            val displayName = cached.name.substringAfter('-', cached.name)
+            val entryPath = archive.innerPath + displayName
+            withContext(Dispatchers.IO) {
+                ArchiveService.addFileToZip(
+                    archive.file,
+                    cached,
+                    entryPath,
+                    archive.password,
+                    _ui.value.settings.compressionLevel
+                )
+                cached.delete()
+            }
+            reloadOpenArchive()
+            message("Added $displayName")
+        }
+    }
 
     fun setConfirmDelete(value: Boolean) = applySettings(_ui.value.settings.copy(confirmDelete = value), reload = false)
 
@@ -899,8 +1019,19 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSingle(entry: FsEntry) {
-        if (_ui.value.inArchive) {
-            message("Entries inside an archive are read-only")
+        val archive = _ui.value.archive
+        if (archive != null) {
+            if (archive.format != ArchiveFormat.ZIP) {
+                message("Only ZIP archives can be modified")
+                return
+            }
+            startTask("Deleting ${entry.name}", indeterminate = true) { _ ->
+                withContext(Dispatchers.IO) {
+                    ArchiveService.deleteZipEntries(archive.file, listOf(entry.path), archive.password)
+                }
+                reloadOpenArchive()
+                message("Deleted ${entry.name}")
+            }
             return
         }
         val file = entry.toFile()
@@ -1179,10 +1310,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun submitPassword(password: String?) {
+    fun submitPassword(password: String?, save: Boolean = false) {
         val action = pendingPasswordAction
         pendingPasswordAction = null
         _ui.update { it.copy(passwordPrompt = null) }
+        if (save && !password.isNullOrEmpty()) addSavedPassword(password)
         if (action != null && password != null) action(password)
     }
 

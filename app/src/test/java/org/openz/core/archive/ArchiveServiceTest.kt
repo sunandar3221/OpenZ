@@ -135,4 +135,32 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun zipDirectEditAddUpdateDeleteWorks() {
+        val root = Files.createTempDirectory("openz-zip-edit").toFile()
+        try {
+            val a = File(root, "a.txt").apply { writeText("v1") }
+            val b = File(root, "b.txt").apply { writeText("added") }
+            val zipFile = File(root, "edit.zip")
+            ArchiveService.create(
+                sources = listOf(a),
+                dest = zipFile,
+                format = ArchiveFormat.ZIP,
+                password = null,
+                level = 5,
+                report = { _, _, _ -> },
+                cancelled = AtomicBoolean(false)
+            )
+            a.writeText("v2")
+            ArchiveService.updateZipEntry(zipFile, "a.txt", a, null)
+            ArchiveService.addFileToZip(zipFile, b, "b.txt", null, 5)
+            ArchiveService.deleteZipEntries(zipFile, listOf("a.txt"), null)
+
+            val nodes = ArchiveService.open(zipFile, ArchiveFormat.ZIP, null, { _, _, _ -> }, AtomicBoolean(false))
+            assertEquals(listOf("b.txt"), nodes.map { it.fullName })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

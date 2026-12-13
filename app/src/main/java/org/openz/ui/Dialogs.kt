@@ -807,21 +807,51 @@ fun StoragesDialog(roots: List<File>, onDismiss: () -> Unit, onSelect: (File) ->
 }
 
 @Composable
-fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String, Boolean) -> Unit) {
+    val s = LocalStrings.current
     var password by remember { mutableStateOf("") }
+    var save by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Password") },
+        containerColor = Color(0xFF1E1E24),
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Password", color = Color(0xFFF0F0F4)) },
         text = {
             Column {
-                Text(purpose, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(purpose, fontSize = 12.sp, color = Color(0xFF9A9AA6))
                 DialogField(password, "Password", { password = it }, isPassword = true)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { save = !save }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .border(2.dp, if (save) Color(0xFFB5B0EB) else Color(0xFFC8C8D4), RoundedCornerShape(2.dp))
+                            .background(if (save) Color(0xFFB5B0EB) else Color.Transparent, RoundedCornerShape(2.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (save) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1E1E24), modifier = Modifier.size(13.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(s.savePassword, fontSize = 13.5.sp, color = Color(0xFFF0F0F4))
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(password) }, enabled = password.isNotEmpty()) { Text("Unlock") }
+            TextButton(onClick = { onConfirm(password, save) }, enabled = password.isNotEmpty()) {
+                Text("Unlock", color = Color(0xFFB5B0EB))
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel, color = Color(0xFFB5B0EB)) }
+        }
     )
 }
 

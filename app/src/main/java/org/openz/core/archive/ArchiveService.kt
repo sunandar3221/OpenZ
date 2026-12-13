@@ -287,6 +287,57 @@ object ArchiveService {
         }
     }
 
+    fun updateZipEntry(archiveFile: File, entryPath: String, replacement: File, password: String?) {
+        val zip = zipFile(archiveFile, password)
+        zip.setCharset(Charsets.UTF_8)
+        val params = ZipParameters().apply {
+            fileNameInZip = entryPath.replace('\\', '/').trimStart('/')
+            isOverrideExistingFilesInZip = true
+            compressionMethod = CompressionMethod.DEFLATE
+            compressionLevel = CompressionLevel.NORMAL
+            if (!password.isNullOrEmpty()) {
+                isEncryptFiles = true
+                encryptionMethod = EncryptionMethod.AES
+                aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+            }
+        }
+        BufferedInputStream(replacement.inputStream(), FileOps.DEFAULT_BUFFER).use { input ->
+            zip.addStream(input, params)
+        }
+    }
+
+    fun deleteZipEntries(archiveFile: File, entryPaths: List<String>, password: String?) {
+        val zip = zipFile(archiveFile, password)
+        for (path in entryPaths) {
+            zip.removeFile(path.replace('\\', '/').trimStart('/'))
+        }
+    }
+
+    fun addFileToZip(archiveFile: File, source: File, entryPath: String, password: String?, level: Int) {
+        val zip = zipFile(archiveFile, password)
+        zip.setCharset(Charsets.UTF_8)
+        val params = ZipParameters().apply {
+            fileNameInZip = entryPath.replace('\\', '/').trimStart('/')
+            isOverrideExistingFilesInZip = true
+            compressionMethod = if (level <= 0) CompressionMethod.STORE else CompressionMethod.DEFLATE
+            compressionLevel = when {
+                level <= 0 -> CompressionLevel.NO_COMPRESSION
+                level <= 3 -> CompressionLevel.FASTEST
+                level <= 6 -> CompressionLevel.NORMAL
+                level <= 8 -> CompressionLevel.HIGHER
+                else -> CompressionLevel.MAXIMUM
+            }
+            if (!password.isNullOrEmpty()) {
+                isEncryptFiles = true
+                encryptionMethod = EncryptionMethod.AES
+                aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+            }
+        }
+        BufferedInputStream(ReadAccess.open(source), FileOps.DEFAULT_BUFFER).use { input ->
+            zip.addStream(input, params)
+        }
+    }
+
     private fun mapZipError(e: Exception, password: String?): Exception = when {
         isWrongPassword(e) && password.isNullOrEmpty() -> PasswordRequiredException()
         isWrongPassword(e) -> WrongPasswordException()

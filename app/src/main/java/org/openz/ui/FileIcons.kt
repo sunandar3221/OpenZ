@@ -1,6 +1,7 @@
 package org.openz.ui
 
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -48,11 +49,47 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.openz.core.archive.ArchiveFormat
+import org.openz.core.archive.ArchiveService
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
 import java.io.File
 
 private val apkIconCache = LruCache<String, ImageBitmap>(120)
+private val archiveThumbCache = LruCache<String, ImageBitmap>(80)
+
+@Composable
+private fun rememberArchiveImageThumb(archive: ArchiveState, entryPath: String): ImageBitmap? {
+    val context = LocalContext.current
+    val key = "${archive.file.absolutePath}:${archive.file.lastModified()}:$entryPath"
+    val thumb by produceState<ImageBitmap?>(initialValue = archiveThumbCache.get(key), key) {
+        if (value != null) return@produceState
+        val loaded = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+            val temp = File(dir, "${key.hashCode().toUInt().toString(16)}.img")
+            try {
+                val ok = runCatching {
+                    ArchiveService.extractEntry(archive.file, archive.format, archive.password, entryPath, temp)
+                }.getOrDefault(false)
+                if (!ok || !temp.exists()) return@withContext null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(temp.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 160 || bounds.outHeight / sample > 160) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(temp.absolutePath, opts)?.asImageBitmap()
+            } finally {
+                temp.delete()
+            }
+        }
+        if (loaded != null) {
+            archiveThumbCache.put(key, loaded)
+            value = loaded
+        }
+    }
+    return thumb
+}
 
 @Composable
 private fun rememberApkIcon(path: String, modified: Long): ImageBitmap? {
@@ -96,7 +133,7 @@ fun ParentFolderIcon(size: Dp) {
 }
 
 @Composable
-fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp) {
+fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp, archive: ArchiveState? = null) {
     val context = LocalContext.current
     val ext = entry.name.substringAfterLast('.', "").lowercase()
     Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
@@ -114,6 +151,21 @@ fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp) {
                         .clip(RoundedCornerShape(6.dp)),
                     contentScale = ContentScale.Crop
                 )
+            }
+            inArchive && archive != null && entry.kind == EntryKind.IMAGE -> {
+                val thumb = rememberArchiveImageThumb(archive, entry.path)
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(size * 0.92f)
+                            .clip(RoundedCornerShape(6.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    FileDocIcon(size = size, kind = entry.kind, ext = ext)
+                }
             }
             entry.isDirectory -> {
                 FolderCanvas(Modifier.fillMaxSize())

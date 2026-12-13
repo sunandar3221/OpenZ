@@ -275,6 +275,9 @@ private fun OpenZAppContent(
     val safTreeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let { vm.addSafMount(it) } }
+    val addToArchiveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { vm.addFileToOpenArchive(it) } }
 
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -390,10 +393,12 @@ private fun OpenZAppContent(
             shizukuGranted = state.shizukuGranted,
             onBack = { settingsOpen = false },
             onShowHidden = vm::toggleShowHidden,
-            onAmoled = vm::setAmoled,
+            onThemeMode = vm::setThemeMode,
             onConfirmDelete = vm::setConfirmDelete,
             onLevel = vm::setCompressionLevel,
             onLanguage = vm::setLanguage,
+            onAddPassword = vm::addSavedPassword,
+            onClearPasswords = vm::clearSavedPasswords,
             onRequestShizuku = vm::requestShizuku,
             onTestShizuku = vm::testShizuku
         )
@@ -577,6 +582,16 @@ private fun OpenZAppContent(
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = s.select)
                 }
+            } else if (state.archive?.format == ArchiveFormat.ZIP) {
+                FloatingActionButton(
+                    onClick = { addToArchiveLauncher.launch(arrayOf("*/*")) },
+                    shape = CircleShape,
+                    containerColor = Color(0xFF8C8CE0),
+                    contentColor = Color.White,
+                    elevation = FloatingActionButtonDefaults.elevation(6.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = s.addFileToArchive)
+                }
             } else if (!state.inArchive && state.clipboard != null) {
                 FloatingActionButton(
                     onClick = vm::paste,
@@ -738,6 +753,7 @@ private fun OpenZAppContent(
                                     entry = entry,
                                     selected = entry.name in state.selected,
                                     inArchive = state.inArchive,
+                                    archive = state.archive,
                                     onIconClick = { onItemIconClick(entry) },
                                     onClick = { onItemRowClick(entry) },
                                     onLongClick = { onItemLongClick(entry) }
@@ -764,6 +780,7 @@ private fun OpenZAppContent(
                                     entry = entry,
                                     selected = entry.name in state.selected,
                                     inArchive = state.inArchive,
+                                    archive = state.archive,
                                     compact = compact,
                                     onIconClick = { onItemIconClick(entry) },
                                     onClick = { onItemRowClick(entry) },
@@ -1046,7 +1063,7 @@ private fun OpenZAppContent(
         TextViewerDialog(
             view = view,
             onDismiss = vm::closeText,
-            onEdit = { vm.editText(view.file, view.origin) },
+            onEdit = { vm.editText(view.file, view.origin, view.archiveEntry) },
             onOpenWith = { vm.openTextExternally(view.file) }
         )
     }
@@ -1056,8 +1073,8 @@ private fun OpenZAppContent(
     state.passwordPrompt?.let { purpose ->
         PasswordDialog(
             purpose = purpose,
-            onDismiss = { vm.submitPassword(null) },
-            onConfirm = { vm.submitPassword(it) }
+            onDismiss = { vm.submitPassword(null, false) },
+            onConfirm = { pw, save -> vm.submitPassword(pw, save) }
         )
     }
 
@@ -2284,7 +2301,7 @@ private fun SelectionActionsBottomSheet(
                     SheetActionRow(Icons.Filled.Description, s.text, onText)
                     SheetActionRow(Icons.Filled.Save, s.save, onSaveCopy)
                 }
-                if (!state.inArchive) {
+                if (!state.inArchive || state.archive?.format == ArchiveFormat.ZIP) {
                     SheetActionRow(Icons.Filled.Delete, s.delete, onDelete)
                 }
                 if (state.selected.size == 1) {
@@ -2387,6 +2404,7 @@ private fun EntryRow(
     entry: FsEntry,
     selected: Boolean,
     inArchive: Boolean,
+    archive: ArchiveState? = null,
     compact: Boolean,
     onIconClick: () -> Unit,
     onClick: () -> Unit,
@@ -2408,7 +2426,7 @@ private fun EntryRow(
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onIconClick)
         ) {
-            EntryLeadingIcon(entry = entry, inArchive = inArchive, size = if (compact) 32.dp else 42.dp)
+            EntryLeadingIcon(entry = entry, inArchive = inArchive, size = if (compact) 32.dp else 42.dp, archive = archive)
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -2458,6 +2476,7 @@ private fun EntryGridItem(
     entry: FsEntry,
     selected: Boolean,
     inArchive: Boolean,
+    archive: ArchiveState? = null,
     onIconClick: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -2476,7 +2495,7 @@ private fun EntryGridItem(
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onIconClick)
         ) {
-            EntryLeadingIcon(entry = entry, inArchive = inArchive, size = 44.dp)
+            EntryLeadingIcon(entry = entry, inArchive = inArchive, size = 44.dp, archive = archive)
         }
         Spacer(Modifier.height(6.dp))
         Text(
