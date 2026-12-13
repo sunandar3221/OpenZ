@@ -163,4 +163,26 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test(expected = PasswordRequiredException::class)
+    fun extractEncryptedZipWithoutPasswordThrowsPasswordRequired() {
+        val root = Files.createTempDirectory("openz-zip-pw").toFile()
+        try {
+            val src = File(root, "secret.txt").apply { writeText("top-secret") }
+            val zipFile = File(root, "locked.zip")
+            ArchiveService.create(
+                sources = listOf(src),
+                dest = zipFile,
+                format = ArchiveFormat.ZIP,
+                password = "pass",
+                level = 5,
+                report = { _, _, _ -> },
+                cancelled = AtomicBoolean(false)
+            )
+            val outDir = File(root, "out").apply { mkdirs() }
+            ArchiveService.extract(zipFile, ArchiveFormat.ZIP, null, outDir, { _, _, _ -> }, AtomicBoolean(false))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

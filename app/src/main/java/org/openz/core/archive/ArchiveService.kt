@@ -182,6 +182,7 @@ object ArchiveService {
         cancelled: AtomicBoolean
     ): List<String> {
         val zip = zipFile(file, password)
+        if (zip.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
         val headers = try {
             zip.fileHeaders
         } catch (e: Exception) {
@@ -213,7 +214,9 @@ object ArchiveService {
                     WriteAccess.touch(target, h.lastModifiedTime)
                 }
             } catch (e: Exception) {
-                if (isWrongPassword(e)) throw WrongPasswordException()
+                if (isPasswordError(e)) {
+                    throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                }
                 errors += "${h.fileName}: ${e.message}"
             }
         }
@@ -344,9 +347,13 @@ object ArchiveService {
         else -> e
     }
 
-    private fun isWrongPassword(e: Exception): Boolean {
+    private fun isPasswordError(e: Throwable): Boolean =
+        e is org.apache.commons.compress.PasswordRequiredException || isWrongPassword(e)
+
+    private fun isWrongPassword(e: Throwable): Boolean {
         val text = (e.message ?: "").lowercase()
-        return text.contains("password") || text.contains("encrypt")
+        return text.contains("password") || text.contains("encrypt") ||
+            text.contains("wrong") || text.contains("mac")
     }
 
     // ---------------------------------------------------------------- 7-Zip
@@ -438,7 +445,8 @@ object ArchiveService {
                     isDirectory = entry.isDirectory,
                     size = entry.size,
                     packedSize = -1L,
-                    encrypted = false,
+                    encrypted = entry.contentMethods?.any { it.method == SevenZMethod.AES256SHA256 } == true ||
+                        !password.isNullOrEmpty(),
                     modified = entry.lastModifiedDate?.time ?: 0L
                 )
                 entry = zf.nextEntry
@@ -485,7 +493,9 @@ object ArchiveService {
                         }
                         entry.lastModifiedDate?.let { WriteAccess.touch(target, it.time) }
                     } catch (e: Exception) {
-                        if (isWrongPassword(e)) throw WrongPasswordException()
+                        if (isPasswordError(e)) {
+                            throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                        }
                         errors += "${entry.name}: ${e.message}"
                     }
                 }
@@ -499,7 +509,9 @@ object ArchiveService {
         try {
             if (password.isNullOrEmpty()) SevenZFile(file) else SevenZFile(file, password.toCharArray())
         } catch (e: Exception) {
-            if (isWrongPassword(e)) throw PasswordRequiredException()
+            if (isPasswordError(e)) {
+                throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+            }
             throw e
         }
 
@@ -782,6 +794,7 @@ object ArchiveService {
         val errors = ArrayList<String>()
         val archive = Archive(file)
         try {
+            if (archive.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
             if (!password.isNullOrEmpty()) archive.setPassword(password)
             val headers = archive.fileHeaders ?: emptyList()
             val totalBytes = headers.sumOf { it.unpSize.coerceAtLeast(0L) }.coerceAtLeast(1L)
@@ -806,7 +819,9 @@ object ArchiveService {
                         report(name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                     }.use { out -> archive.extractFile(h, out) }
                 } catch (e: Exception) {
-                    if (isWrongPassword(e)) throw WrongPasswordException()
+                    if (isPasswordError(e)) {
+                        throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                    }
                     errors += "$name: ${e.message}"
                 }
             }

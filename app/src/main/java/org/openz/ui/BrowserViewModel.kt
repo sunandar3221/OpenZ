@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import org.openz.core.archive.ArchiveFormat
 import org.openz.core.archive.ArchiveService
 import org.openz.core.archive.PasswordRequiredException
+import org.openz.core.archive.WrongPasswordException
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.ReadAccess
 import org.openz.core.fs.SafStore
@@ -1127,8 +1128,27 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                             { d, c, t -> task.report(d, c, t) }, task.cancelled)
                     }
                 }
-                result.onSuccess { errors += it }.onFailure { e ->
-                    if (e is PasswordRequiredException) {
+                val finalResult = if (result.exceptionOrNull() is PasswordRequiredException && password == null && archiveState?.password == null) {
+                    var unlocked: Result<List<String>>? = null
+                    for (savedPw in _ui.value.settings.savedPasswords) {
+                        val attempt = withContext(Dispatchers.IO) {
+                            runCatching {
+                                ArchiveService.extract(archive, format, savedPw, destDir,
+                                    { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                            }
+                        }
+                        if (attempt.isSuccess) {
+                            unlocked = attempt
+                            break
+                        }
+                    }
+                    unlocked ?: result
+                } else {
+                    result
+                }
+                finalResult.onSuccess { errors += it }.onFailure { e ->
+                    if (e is PasswordRequiredException || e is WrongPasswordException) {
+                        if (e is WrongPasswordException) message("Wrong password")
                         pendingPasswordAction = { pw -> extractTo(destDir, pw) }
                         _ui.update { it.copy(passwordPrompt = "Password for ${archive.name}") }
                         return@startTask
@@ -1166,7 +1186,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         extractSingleArchive(entry.toFile(), format, destDir)
     }
 
-    private fun extractSingleArchive(target: File, format: ArchiveFormat, destDir: File) {
+    private fun extractSingleArchive(target: File, format: ArchiveFormat, destDir: File, password: String? = null) {
         startTask("Extracting ${target.name}") { task ->
             val archive = if (target.canRead()) {
                 target
@@ -1177,11 +1197,41 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 message("${target.name}: cannot read")
                 return@startTask
             }
-            val errors = withContext(Dispatchers.IO) {
-                ArchiveService.extract(archive, format, null, destDir,
-                    { d, c, t -> task.report(d, c, t) }, task.cancelled)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    ArchiveService.extract(archive, format, password, destDir,
+                        { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                }
             }
-            message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
+            val finalResult = if (result.exceptionOrNull() is PasswordRequiredException && password == null) {
+                var unlocked: Result<List<String>>? = null
+                for (savedPw in _ui.value.settings.savedPasswords) {
+                    val attempt = withContext(Dispatchers.IO) {
+                        runCatching {
+                            ArchiveService.extract(archive, format, savedPw, destDir,
+                                { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                        }
+                    }
+                    if (attempt.isSuccess) {
+                        unlocked = attempt
+                        break
+                    }
+                }
+                unlocked ?: result
+            } else {
+                result
+            }
+            finalResult.onSuccess { errors ->
+                message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
+            }.onFailure { e ->
+                if (e is PasswordRequiredException || e is WrongPasswordException) {
+                    if (e is WrongPasswordException) message("Wrong password")
+                    pendingPasswordAction = { pw -> extractSingleArchive(target, format, destDir, pw) }
+                    _ui.update { it.copy(passwordPrompt = "Password for ${target.name}") }
+                    return@startTask
+                }
+                message("${target.name}: ${e.message}")
+            }
         }
     }
 
@@ -1487,9 +1537,19 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             if (parts.isEmpty()) continue
             if (parts.size > 1) {
                 val dirName = parts[0]
-                dirs.getOrPut(dirName) { directoryEntry(prefix, dirName) }
+                val existing = dirs[dirName]
+                if (existing == null) {
+                    dirs[dirName] = directoryEntry(prefix, dirName, node.encrypted)
+                } else if (node.encrypted && !existing.encrypted) {
+                    dirs[dirName] = existing.copy(encrypted = true)
+                }
             } else if (node.isDirectory || rel.endsWith("/")) {
-                dirs.getOrPut(parts[0]) { directoryEntry(prefix, parts[0]) }
+                val existing = dirs[parts[0]]
+                if (existing == null) {
+                    dirs[parts[0]] = directoryEntry(prefix, parts[0], node.encrypted)
+                } else if (node.encrypted && !existing.encrypted) {
+                    dirs[parts[0]] = existing.copy(encrypted = true)
+                }
             } else {
                 files += FsEntry(
                     name = parts[0],
@@ -1508,13 +1568,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             files.sortedWith(compareBy(collator) { it.name })
     }
 
-    private fun directoryEntry(prefix: String, name: String) = FsEntry(
+    private fun directoryEntry(prefix: String, name: String, encrypted: Boolean = false) = FsEntry(
         name = name,
         path = prefix + name + "/",
         isDirectory = true,
         size = 0,
         modified = 0,
-        kind = EntryKind.FOLDER
+        kind = EntryKind.FOLDER,
+        encrypted = encrypted
     )
 
     private fun mimeOf(file: File): String {
