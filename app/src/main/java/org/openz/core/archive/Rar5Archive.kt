@@ -71,7 +71,7 @@ internal object Rar5Archive {
                 if (entry == 0L) break
                 val name = nameOf(entry)?.replace('\\', '/') ?: continue
                 done++
-                report(name, done, done)
+                report(name, done, 0)
                 val stat = ArchiveEntry.stat(entry)
                 val target = try {
                     ArchiveService.safeResolve(destDir, name)

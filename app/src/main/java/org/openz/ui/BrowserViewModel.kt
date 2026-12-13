@@ -22,6 +22,7 @@ import org.openz.core.archive.ArchiveFormat
 import org.openz.core.archive.ArchiveService
 import org.openz.core.archive.PasswordRequiredException
 import org.openz.core.fs.FileOps
+import org.openz.core.fs.ReadAccess
 import org.openz.core.fs.SortBy
 import org.openz.core.fs.WriteAccess
 import org.openz.core.model.ArchiveNode
@@ -588,7 +589,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        file.inputStream().use { it.copyTo(out) }
+                        ReadAccess.open(file).use { it.copyTo(out) }
                     } ?: error("No output stream")
                 }.isSuccess
             }
@@ -742,7 +743,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     scratchDir = File(context.cacheDir, "compress"))
             }
             _ui.update { it.copy(selected = emptySet()) }
-            message("Created $fileName")
+            message(if (task.cancelled.get()) "Cancelled" else "Created $fileName")
         }
     }
 

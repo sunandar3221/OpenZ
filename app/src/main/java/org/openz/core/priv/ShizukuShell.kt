@@ -67,6 +67,8 @@ object ShizukuShell {
     var lastError: String? = null
         private set
 
+    data class ShellEntry(val name: String, val isDirectory: Boolean, val size: Long, val modified: Long)
+
     /** Children of [dir] as seen by the shell, or null when unavailable. */
     fun list(context: Context, dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry>? {
         val api = service(context) ?: return null
@@ -78,28 +80,52 @@ object ShizukuShell {
             return null
         }
         val entries = ArrayList<FsEntry>(raw.size)
-        for (line in raw) {
-            val parts = line.split('\t', limit = 4)
-            if (parts.size < 4) continue
-            val name = parts[3]
-            if (name.isEmpty() || (name.startsWith(".") && !showHidden)) continue
-            val directory = parts[0] == "d"
+        for (entry in parseList(raw)) {
+            if (entry.name.startsWith(".") && !showHidden) continue
             entries += FsEntry(
-                name = name,
-                path = File(dir, name).absolutePath,
-                isDirectory = directory,
-                size = if (directory) 0L else (parts[1].toLongOrNull() ?: 0L),
-                modified = parts[2].toLongOrNull() ?: 0L,
-                kind = EntryKind.of(name, directory),
-                format = if (directory) null else ArchiveFormat.detect(name)
+                name = entry.name,
+                path = File(dir, entry.name).absolutePath,
+                isDirectory = entry.isDirectory,
+                size = if (entry.isDirectory) 0L else entry.size,
+                modified = entry.modified,
+                kind = EntryKind.of(entry.name, entry.isDirectory),
+                format = if (entry.isDirectory) null else ArchiveFormat.detect(entry.name)
             )
         }
         return FileOps.order(entries, sortBy, ascending)
     }
 
+    fun listRaw(path: String): List<ShellEntry>? {
+        val raw = runCatching { api()?.list(path) }.getOrNull() ?: return null
+        return parseList(raw)
+    }
+
+    private fun parseList(raw: Array<String>): List<ShellEntry> {
+        val entries = ArrayList<ShellEntry>(raw.size)
+        for (line in raw) {
+            val parts = line.split('\t', limit = 4)
+            if (parts.size < 4) continue
+            val name = parts[3]
+            if (name.isEmpty()) continue
+            val directory = parts[0] == "d"
+            entries += ShellEntry(
+                name = name,
+                isDirectory = directory,
+                size = if (directory) 0L else (parts[1].toLongOrNull() ?: 0L),
+                modified = parts[2].toLongOrNull() ?: 0L
+            )
+        }
+        return entries
+    }
+
     /** Stream for a file the app cannot open itself, or null. */
     fun openRead(context: Context, path: String): InputStream? {
         val fd = runCatching { service(context)?.openRead(path) }.getOrNull() ?: return null
+        return ParcelFileDescriptor.AutoCloseInputStream(fd)
+    }
+
+    fun openRead(path: String): InputStream? {
+        val fd = runCatching { api()?.openRead(path) }.getOrNull() ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(fd)
     }
 

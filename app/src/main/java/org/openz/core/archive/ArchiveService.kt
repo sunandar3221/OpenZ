@@ -23,12 +23,14 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import com.github.junrar.Archive
 import org.openz.core.fs.FileOps
+import org.openz.core.fs.ReadAccess
 import org.openz.core.fs.Reporter
 import org.openz.core.fs.WriteAccess
 import org.openz.core.model.ArchiveNode
 import org.tukaani.xz.LZMA2Options
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -114,6 +116,10 @@ object ArchiveService {
             ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
                 createSingleStream(sources, target, format, report, cancelled)
             else -> throw UnsupportedFormatException(format)
+        }
+        if (cancelled.get()) {
+            target.delete()
+            return
         }
         if (target != dest) {
             val copied = WriteAccess.copyOver(target, dest)
@@ -235,7 +241,32 @@ object ArchiveService {
         for (src in sources) {
             if (cancelled.get()) break
             report(src.name, done, total)
-            if (src.isDirectory) zip.addFolder(src, params) else zip.addFiles(listOf(src), params)
+            if (src.canRead()) {
+                if (src.isDirectory) zip.addFolder(src, params) else zip.addFiles(listOf(src), params)
+            } else {
+                val collected = ArrayList<CollectedFile>()
+                collectForTar(src, src.name, collected)
+                for (item in collected) {
+                    if (cancelled.get()) break
+                    if (item.isDirectory) {
+                        val hasChildren = collected.any { it !== item && it.name.startsWith("${item.name}/") }
+                        if (!hasChildren) {
+                            val dirParams = ZipParameters(params).apply {
+                                fileNameInZip = "${item.name}/"
+                                compressionMethod = CompressionMethod.STORE
+                                isEncryptFiles = false
+                            }
+                            zip.addStream(ByteArrayInputStream(ByteArray(0)), dirParams)
+                        }
+                    } else {
+                        val entryParams = ZipParameters(params).apply {
+                            fileNameInZip = item.name
+                            if (item.modified > 0) lastModifiedFileTime = item.modified
+                        }
+                        ReadAccess.open(item.file).use { zip.addStream(it, entryParams) }
+                    }
+                }
+            }
             done++
         }
     }
@@ -266,30 +297,29 @@ object ArchiveService {
                 "7Z encryption is not supported — create the archive without a password"
             )
         }
-        val files = ArrayList<Pair<File, String>>()
+        val files = ArrayList<CollectedFile>()
         for (src in sources) collectForTar(src, src.name, files)
         val options = LZMA2Options(level.coerceIn(0, 9))
         val total = files.size
         SevenZOutputFile(dest).use { out ->
             out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
             var done = 0
-            for ((file, name) in files) {
+            for (item in files) {
                 if (cancelled.get()) break
                 done++
-                report(name, done, total)
-                val directory = file.isDirectory
+                report(item.name, done, total)
+                val directory = item.isDirectory
                 val entry = SevenZArchiveEntry()
-                entry.setName(if (directory && !name.endsWith("/")) "$name/" else name)
+                entry.setName(if (directory && !item.name.endsWith("/")) "${item.name}/" else item.name)
                 entry.setDirectory(directory)
-                if (!directory) entry.setSize(file.length())
-                val modified = file.lastModified()
-                if (modified > 0) {
-                    entry.setLastModifiedDate(Date(modified))
+                if (!directory) entry.setSize(item.size)
+                if (item.modified > 0) {
+                    entry.setLastModifiedDate(Date(item.modified))
                     entry.setHasLastModifiedDate(true)
                 }
                 out.putArchiveEntry(entry)
                 if (!directory) {
-                    file.inputStream().use { input -> copyInto(input, out) }
+                    ReadAccess.open(item.file).use { input -> copyInto(input, out) }
                 }
                 out.closeArchiveEntry()
             }
@@ -320,7 +350,7 @@ object ArchiveService {
             while (entry != null) {
                 if (cancelled.get()) break
                 index++
-                report(entry.name, index, index)
+                report(entry.name, index, 0)
                 out += ArchiveNode(
                     name = entry.name.trimEnd('/').substringAfterLast('/'),
                     fullName = entry.name,
@@ -351,7 +381,7 @@ object ArchiveService {
             while (entry != null) {
                 if (cancelled.get()) break
                 done++
-                report(entry.name, done, done)
+                report(entry.name, done, 0)
                 val target = try {
                     safeResolve(destDir, entry.name)
                 } catch (e: Exception) {
@@ -429,7 +459,7 @@ object ArchiveService {
             while (entry != null) {
                 if (cancelled.get()) break
                 index++
-                report(entry.name, index, index)
+                report(entry.name, index, 0)
                 out += ArchiveNode(
                     name = entry.name.trimEnd('/').substringAfterLast('/'),
                     fullName = entry.name,
@@ -474,7 +504,7 @@ object ArchiveService {
             while (entry != null) {
                 if (cancelled.get()) break
                 done++
-                report(entry.name, done, done)
+                report(entry.name, done, 0)
                 val target = try {
                     safeResolve(destDir, entry.name)
                 } catch (e: Exception) {
@@ -537,7 +567,7 @@ object ArchiveService {
         report: Reporter,
         cancelled: AtomicBoolean
     ) {
-        val files = ArrayList<Pair<File, String>>()
+        val files = ArrayList<CollectedFile>()
         for (src in sources) collectForTar(src, src.name, files)
         val total = files.size
         val raw = BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER)
@@ -551,19 +581,27 @@ object ArchiveService {
             tout.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
             tout.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
             var done = 0
-            for ((file, name) in files) {
+            for (item in files) {
                 if (cancelled.get()) break
                 done++
-                report(name, done, total)
-                val entry = TarArchiveEntry(file, if (file.isDirectory) "$name/" else name)
-                if (file.isDirectory) {
+                report(item.name, done, total)
+                val entryName = if (item.isDirectory) "${item.name}/" else item.name
+                val entry = if (item.file.canRead()) {
+                    TarArchiveEntry(item.file, entryName)
+                } else {
+                    TarArchiveEntry(entryName).apply {
+                        if (!item.isDirectory) size = item.size
+                        if (item.modified > 0) modTime = Date(item.modified)
+                    }
+                }
+                if (item.isDirectory) {
                     entry.size = 0
                     tout.putArchiveEntry(entry)
                     tout.closeArchiveEntry()
                 } else {
-                    entry.size = file.length()
+                    entry.size = item.size
                     tout.putArchiveEntry(entry)
-                    file.inputStream().use { it.copyTo(tout, FileOps.DEFAULT_BUFFER) }
+                    ReadAccess.open(item.file).use { it.copyTo(tout, FileOps.DEFAULT_BUFFER) }
                     tout.closeArchiveEntry()
                 }
             }
@@ -571,11 +609,22 @@ object ArchiveService {
         WriteAccess.touch(dest, System.currentTimeMillis())
     }
 
-    private fun collectForTar(file: File, name: String, out: MutableList<Pair<File, String>>) {
-        out += file to name
-        if (file.isDirectory) {
-            file.listFiles()?.sortedBy { it.name }?.forEach { child ->
-                collectForTar(child, "$name/${child.name}", out)
+    private data class CollectedFile(
+        val file: File,
+        val name: String,
+        val isDirectory: Boolean,
+        val size: Long,
+        val modified: Long
+    )
+
+    private fun collectForTar(file: File, name: String, out: MutableList<CollectedFile>) {
+        val isDir = ReadAccess.isDirectory(file)
+        val size = if (isDir) 0L else ReadAccess.length(file)
+        val modified = ReadAccess.lastModified(file)
+        out += CollectedFile(file, name, isDir, size, modified)
+        if (isDir) {
+            ReadAccess.list(file)?.sortedBy { it.file.name }?.forEach { child ->
+                collectForTar(child.file, "$name/${child.file.name}", out)
             }
         }
     }
@@ -588,7 +637,7 @@ object ArchiveService {
         cancelled: AtomicBoolean
     ) {
         val src = sources.firstOrNull() ?: error("Nothing to compress")
-        if (sources.size > 1 || src.isDirectory) {
+        if (sources.size > 1 || ReadAccess.isDirectory(src)) {
             error("${format.label} holds a single file. Select one file, or use TAR.GZ.")
         }
         report(src.name, 0, 1)
@@ -600,7 +649,7 @@ object ArchiveService {
             else -> raw
         }
         out.use { target ->
-            src.inputStream().use { it.copyTo(target, FileOps.DEFAULT_BUFFER) }
+            ReadAccess.open(src).use { it.copyTo(target, FileOps.DEFAULT_BUFFER) }
         }
         report(src.name, 1, 1)
     }

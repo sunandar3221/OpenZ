@@ -21,6 +21,7 @@
 -keep class org.apache.commons.compress.** { *; }
 -keep class org.tukaani.xz.** { *; }
 -keep class com.github.junrar.** { *; }
+-keep class me.zhanghai.android.libarchive.** { *; }
 -dontwarn org.slf4j.**
 -dontwarn javax.annotation.**
 -dontwarn org.apache.commons.compress.**

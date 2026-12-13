@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.openz.core.priv.ShizukuShell
 import java.io.File
 import java.nio.charset.Charset
 
@@ -186,7 +187,7 @@ fun TextEditorApp(
                 loading = false
                 if (loaded != null) {
                     val file = if (initialUri.scheme == "file") initialUri.path?.let { File(it) } else null
-                    val readOnly = file != null && !file.canWrite()
+                    val readOnly = file != null && !file.canWrite() && !ShizukuShell.granted()
                     openLoaded(loaded.name, loaded, file, if (file == null) initialUri else null, readOnly)
                 } else {
                     notify("Cannot open this file")

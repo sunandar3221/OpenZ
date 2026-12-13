@@ -1,0 +1,79 @@
+package org.openz.core.archive
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+
+class ArchiveServiceTest {
+
+    @Test
+    fun safeResolveNormalizesAndRejectsTraversal() {
+        val root = Files.createTempDirectory("openz-resolve").toFile()
+        try {
+            val nested = ArchiveService.safeResolve(root, "dir\\sub\\file.txt")
+            assertEquals(File(root, "dir/sub/file.txt").absolutePath, nested.absolutePath)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun safeResolveRejectsParentTraversal() {
+        val root = Files.createTempDirectory("openz-zipslip").toFile()
+        try {
+            ArchiveService.safeResolve(root, "../escape.txt")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun createCancelledWithScratchDeletesScratchAndSkipsDest() {
+        val root = Files.createTempDirectory("openz-cancel").toFile()
+        try {
+            val src = File(root, "a.txt").apply { writeText("alpha") }
+            val scratch = File(root, "scratch").apply { mkdirs() }
+            val dest = File(root, "out.zip")
+
+            ArchiveService.create(
+                sources = listOf(src),
+                dest = dest,
+                format = ArchiveFormat.ZIP,
+                password = null,
+                level = 5,
+                report = { _, _, _ -> },
+                cancelled = AtomicBoolean(true),
+                scratchDir = scratch
+            )
+
+            assertFalse("dest should not exist when cancelled", dest.exists())
+            assertFalse("scratch file should be deleted when cancelled", File(scratch, "out.zip").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun detectsRar5MagicOnly() {
+        val root = Files.createTempDirectory("openz-rar5").toFile()
+        try {
+            val rar5 = File(root, "v5.rar").apply {
+                writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00, 0x00))
+            }
+            val rar4 = File(root, "v4.rar").apply {
+                writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x00))
+            }
+            val empty = File(root, "empty.rar").apply { writeBytes(byteArrayOf()) }
+
+            assertTrue(Rar5Archive.isRar5(rar5))
+            assertFalse(Rar5Archive.isRar5(rar4))
+            assertFalse(Rar5Archive.isRar5(empty))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

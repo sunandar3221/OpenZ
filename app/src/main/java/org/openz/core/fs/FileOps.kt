@@ -151,7 +151,7 @@ object FileOps {
             val before = errors.size
             done = copyOne(src, dest, report, cancelled, done, total, errors)
             if (errors.size != before) continue
-            if (move && src.exists() && !WriteAccess.delete(src)) errors += src.absolutePath
+            if (move && WriteAccess.exists(src) && !WriteAccess.delete(src)) errors += src.absolutePath
         }
         return errors
     }
@@ -182,7 +182,7 @@ object FileOps {
     }
 
     private fun countEntries(f: File): Int =
-        if (f.isDirectory) 1 + (f.listFiles()?.sumOf { countEntries(it) } ?: 0) else 1
+        if (ReadAccess.isDirectory(f)) 1 + (ReadAccess.list(f)?.sumOf { countEntries(it.file) } ?: 0) else 1
 
     private fun copyOne(
         src: File,
@@ -194,23 +194,23 @@ object FileOps {
         errors: MutableList<String>
     ): Int {
         var done = doneIn
-        if (src.isDirectory) {
+        if (ReadAccess.isDirectory(src)) {
             if (!dest.isDirectory && !WriteAccess.mkdirs(dest)) {
                 errors += src.absolutePath
                 return done
             }
-            src.listFiles()?.forEach { child ->
+            ReadAccess.list(src)?.forEach { child ->
                 if (!cancelled.get()) {
-                    done = copyOne(child, File(dest, child.name), report, cancelled, done, total, errors)
+                    done = copyOne(child.file, File(dest, child.file.name), report, cancelled, done, total, errors)
                 }
             }
             return done
         }
         try {
-            src.inputStream().use { input ->
+            ReadAccess.open(src).use { input ->
                 WriteAccess.open(dest).use { output -> input.copyTo(output, DEFAULT_BUFFER) }
             }
-            WriteAccess.touch(dest, src.lastModified())
+            WriteAccess.touch(dest, ReadAccess.lastModified(src))
         } catch (e: Exception) {
             errors += "${src.absolutePath}: ${e.message}"
         }
