@@ -118,7 +118,19 @@ data class Strings(
     val compressTo7z: String,
     val editText: String,
     val newFile: String,
-    val fileName: String
+    val fileName: String,
+    val about: String,
+    val developer: String,
+    val repository: String,
+    val license: String,
+    val licenseExplanation: String,
+    val addFiles: String,
+    val filesSelected: (Int) -> String,
+    val selectAtLeastOneFile: String,
+    val destinationPath: String,
+    val storagePermissionTitle: String,
+    val storagePermissionBody: String,
+    val grantPermission: String
 )
 
 private val EN = Strings(
@@ -214,7 +226,19 @@ private val EN = Strings(
     compressTo7z = "Compress to *.7z",
     editText = "Edit text",
     newFile = "New file",
-    fileName = "File name"
+    fileName = "File name",
+    about = "About",
+    developer = "Developer",
+    repository = "GitHub Repository",
+    license = "License",
+    licenseExplanation = "OpenZ is free and open-source software under GPL-3.0. Anyone can inspect, use, modify, and share the source code. Any distributed modified version must also remain open source under the same license.",
+    addFiles = "Select files",
+    filesSelected = { "$it file(s) selected" },
+    selectAtLeastOneFile = "Select at least 1 file using ⋮",
+    destinationPath = "Destination folder",
+    storagePermissionTitle = "Storage permission required",
+    storagePermissionBody = "OpenZ needs access to your device storage so it can display, extract, and compress your files. Without this permission, folders will appear empty.",
+    grantPermission = "Grant storage access"
 )
 
 private val ID = Strings(
@@ -310,7 +334,19 @@ private val ID = Strings(
     compressTo7z = "Kompres ke *.7z",
     editText = "Edit teks",
     newFile = "Berkas baru",
-    fileName = "Nama berkas"
+    fileName = "Nama berkas",
+    about = "Tentang",
+    developer = "Pengembang",
+    repository = "Repositori GitHub",
+    license = "Lisensi",
+    licenseExplanation = "OpenZ adalah aplikasi gratis dan sumber terbuka (open source) berlisensi GPL-3.0. Siapa saja boleh melihat, memakai, mengubah, dan membagikan kodenya, selama versi modifikasi yang dibagikan juga tetap terbuka dengan lisensi yang sama.",
+    addFiles = "Pilih berkas",
+    filesSelected = { "$it berkas dipilih" },
+    selectAtLeastOneFile = "Pilih minimal 1 berkas lewat ⋮",
+    destinationPath = "Folder tujuan",
+    storagePermissionTitle = "Izin penyimpanan diperlukan",
+    storagePermissionBody = "OpenZ memerlukan izin akses penyimpanan agar dapat menampilkan, mengekstrak, dan mengompres berkas Anda. Tanpa izin ini, daftar berkas akan kosong.",
+    grantPermission = "Berikan izin penyimpanan"
 )
 
 private val JA = Strings(
@@ -406,7 +442,19 @@ private val JA = Strings(
     compressTo7z = "*.7z に圧縮",
     editText = "テキストを編集",
     newFile = "新しいファイル",
-    fileName = "ファイル名"
+    fileName = "ファイル名",
+    about = "このアプリについて",
+    developer = "開発者",
+    repository = "GitHub リポジトリ",
+    license = "ライセンス",
+    licenseExplanation = "OpenZ は GPL-3.0 ライセンスの無料オープンソースソフトウェアです。誰でもコードを閲覧・利用・改変・共有できますが、改変版を配布する場合も同じライセンスで公開する必要があります。",
+    addFiles = "ファイルを選択",
+    filesSelected = { "$it 件選択中" },
+    selectAtLeastOneFile = "⋮ から1つ以上ファイルを選択してください",
+    destinationPath = "保存先フォルダ",
+    storagePermissionTitle = "ストレージ権限が必要です",
+    storagePermissionBody = "ファイルを表示・展開・圧縮するには、デバイスのストレージへのアクセス許可が必要です。許可がない場合、フォルダは空として表示されます。",
+    grantPermission = "ストレージ権限を許可"
 )
 
 private val KO = Strings(
@@ -502,7 +550,19 @@ private val KO = Strings(
     compressTo7z = "*.7z로 압축",
     editText = "텍스트 편집",
     newFile = "새 파일",
-    fileName = "파일 이름"
+    fileName = "파일 이름",
+    about = "정보",
+    developer = "개발자",
+    repository = "GitHub 저장소",
+    license = "라이선스",
+    licenseExplanation = "OpenZ는 GPL-3.0 라이선스가 적용된 무료 오픈 소스 소프트웨어입니다. 누구나 코드를 보고, 사용하고, 수정하고, 공유할 수 있으며, 수정된 버전을 배포할 때도 동일한 라이선스로 공개해야 합니다.",
+    addFiles = "파일 선택",
+    filesSelected = { "${it}개 파일 선택됨" },
+    selectAtLeastOneFile = "⋮ 에서 파일을 1개 이상 선택하세요",
+    destinationPath = "대상 폴더",
+    storagePermissionTitle = "저장소 권한이 필요합니다",
+    storagePermissionBody = "파일을 표시하고 압축을 풀거나 만들려면 기기 저장소 접근 권한이 필요합니다. 권한이 없으면 폴더가 비어 있는 것처럼 보입니다.",
+    grantPermission = "저장소 권한 허용"
 )
 
 private val ES = Strings(
@@ -598,7 +658,19 @@ private val ES = Strings(
     compressTo7z = "Comprimir en *.7z",
     editText = "Editar texto",
     newFile = "Nuevo archivo",
-    fileName = "Nombre de archivo"
+    fileName = "Nombre de archivo",
+    about = "Acerca de",
+    developer = "Desarrollador",
+    repository = "Repositorio de GitHub",
+    license = "Licencia",
+    licenseExplanation = "OpenZ es software libre y de código abierto bajo GPL-3.0. Cualquiera puede ver, usar, modificar y compartir el código, siempre que las versiones modificadas que se distribuyan también permanezcan abiertas bajo la misma licencia.",
+    addFiles = "Seleccionar archivos",
+    filesSelected = { "$it archivo(s) seleccionado(s)" },
+    selectAtLeastOneFile = "Selecciona al menos 1 archivo usando ⋮",
+    destinationPath = "Carpeta de destino",
+    storagePermissionTitle = "Se requiere permiso de almacenamiento",
+    storagePermissionBody = "OpenZ necesita acceso al almacenamiento de tu dispositivo para mostrar, extraer y comprimir tus archivos. Sin este permiso, las carpetas aparecerán vacías.",
+    grantPermission = "Conceder acceso al almacenamiento"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

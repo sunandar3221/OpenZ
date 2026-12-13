@@ -1,5 +1,7 @@
 package org.openz.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,11 +54,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +71,7 @@ import org.openz.core.archive.ArchiveFormat
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.SortBy
 import org.openz.core.model.FsEntry
+import org.openz.ui.i18n.LocalStrings
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -215,15 +220,26 @@ fun PropertiesDialog(entry: FsEntry, state: BrowserUiState, onDismiss: () -> Uni
 fun CompressDialog(
     defaultName: String,
     defaultLevel: Int,
+    defaultDestDir: String,
+    availableEntries: List<FsEntry>,
+    initialSources: List<File>,
     onDismiss: () -> Unit,
-    onConfirm: (String, ArchiveFormat, String?, Int, Boolean) -> Unit
+    onConfirm: (String, ArchiveFormat, String?, Int, Boolean, List<File>, File) -> Unit
 ) {
+    val s = LocalStrings.current
     var name by remember { mutableStateOf(ArchiveFormat.suggestedName(ArchiveFormat.ZIP, defaultName)) }
     var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var useEncryption by remember { mutableStateOf(true) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var level by remember { mutableStateOf(defaultLevel.coerceIn(0, 9)) }
     var deleteSource by remember { mutableStateOf(false) }
+    var destDir by remember { mutableStateOf(defaultDestDir) }
+    var showDestField by remember { mutableStateOf(false) }
+    var showFilePicker by remember { mutableStateOf(false) }
+    val selectedPaths = remember {
+        mutableStateOf(initialSources.map { it.absolutePath }.toSet())
+    }
 
     var formatMenu by remember { mutableStateOf(false) }
     var levelMenu by remember { mutableStateOf(false) }
@@ -240,8 +256,7 @@ fun CompressDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.88f),
+            modifier = Modifier.fillMaxWidth(0.88f),
             shape = RoundedCornerShape(24.dp),
             color = Color(0xFF1E1E24),
             tonalElevation = 6.dp
@@ -250,30 +265,102 @@ fun CompressDialog(
                 modifier = Modifier
                     .padding(22.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Create archive",
+                        s.createArchive,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Medium,
                         color = textColor,
                         modifier = Modifier.weight(1f)
                     )
-                    Icon(
-                        Icons.Filled.MoreVert,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    IconButton(onClick = { showFilePicker = !showFilePicker }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = s.addFiles,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
 
-                // 1. Archive name + ... button
+                // Selected files status / inline picker
+                Text(
+                    text = if (selectedPaths.value.isEmpty()) s.selectAtLeastOneFile else s.filesSelected(selectedPaths.value.size),
+                    fontSize = 12.sp,
+                    color = if (selectedPaths.value.isEmpty()) Color(0xFFEF5350) else accentLight
+                )
+
+                if (showFilePicker) {
+                    Surface(
+                        color = Color(0xFF252635),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(onClick = {
+                                    selectedPaths.value = availableEntries.map { it.path }.toSet()
+                                }) { Text(s.selectAll, color = accentLight, fontSize = 12.sp) }
+                                TextButton(onClick = {
+                                    selectedPaths.value = emptySet()
+                                }) { Text(s.clear, color = labelColor, fontSize = 12.sp) }
+                            }
+                            availableEntries.forEach { entry ->
+                                val checked = entry.path in selectedPaths.value
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedPaths.value = if (checked) {
+                                                selectedPaths.value - entry.path
+                                            } else {
+                                                selectedPaths.value + entry.path
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .border(2.dp, if (checked) accentLight else Color(0xFFC8C8D4), RoundedCornerShape(2.dp))
+                                            .background(if (checked) accentLight else Color.Transparent, RoundedCornerShape(2.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (checked) {
+                                            Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1E1E24), modifier = Modifier.size(13.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        entry.name,
+                                        color = textColor,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1. Archive name + ... button (toggles destination folder)
                 Column {
-                    Text("Archive name", fontSize = 12.5.sp, color = labelColor)
+                    Text(s.archiveName, fontSize = 12.5.sp, color = labelColor)
                     Spacer(Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -297,14 +384,29 @@ fun CompressDialog(
                             modifier = Modifier
                                 .size(width = 44.dp, height = 36.dp)
                                 .background(Color(0xFF5C5C66), RoundedCornerShape(6.dp))
-                                .clickable {
-                                    val base = name.substringBeforeLast('.', name)
-                                    name = ArchiveFormat.suggestedName(format, base)
-                                },
+                                .clickable { showDestField = !showDestField },
                             contentAlignment = Alignment.Center
                         ) {
                             Text("...", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         }
+                    }
+                }
+
+                if (showDestField) {
+                    Column {
+                        Text(s.destinationPath, fontSize = 12.5.sp, color = labelColor)
+                        Spacer(Modifier.height(4.dp))
+                        BasicTextField(
+                            value = destDir,
+                            onValueChange = { destDir = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = textColor, fontSize = 14.sp),
+                            cursorBrush = SolidColor(accentLight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = idleUnderline)
                     }
                 }
 
@@ -320,7 +422,7 @@ fun CompressDialog(
                                 .clickable { formatMenu = true }
                                 .padding(vertical = 2.dp)
                         ) {
-                            Text("Archive format", fontSize = 12.5.sp, color = labelColor)
+                            Text(s.archiveFormat, fontSize = 12.5.sp, color = labelColor)
                             Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -339,6 +441,7 @@ fun CompressDialog(
                                         val base = name.substringBeforeLast('.', name)
                                         name = ArchiveFormat.suggestedName(option, base)
                                         format = option
+                                        if (!option.encryptable) useEncryption = false
                                     }
                                 )
                             }
@@ -352,7 +455,7 @@ fun CompressDialog(
                                 .clickable { levelMenu = true }
                                 .padding(vertical = 2.dp)
                         ) {
-                            Text("Compression level", fontSize = 12.5.sp, color = labelColor)
+                            Text(s.compressionLevel, fontSize = 12.5.sp, color = labelColor)
                             Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -360,10 +463,10 @@ fun CompressDialog(
                             ) {
                                 Text(
                                     when (level) {
-                                        0 -> "Store (0)"
-                                        in 1..3 -> "Fast ($level)"
-                                        in 4..6 -> "Normal ($level)"
-                                        else -> "Ultra ($level)"
+                                        0 -> "${s.store} (0)"
+                                        in 1..3 -> "${s.fast} ($level)"
+                                        in 4..6 -> "${s.normal} ($level)"
+                                        else -> "${s.ultra} ($level)"
                                     },
                                     fontSize = 16.sp,
                                     color = textColor,
@@ -375,7 +478,14 @@ fun CompressDialog(
                             }
                         }
                         DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
-                            listOf(0 to "Store (0)", 1 to "Fast (1)", 3 to "Fast (3)", 5 to "Normal (5)", 6 to "Normal (6)", 9 to "Ultra (9)").forEach { (lvl, lbl) ->
+                            listOf(
+                                0 to "${s.store} (0)",
+                                1 to "${s.fast} (1)",
+                                3 to "${s.fast} (3)",
+                                5 to "${s.normal} (5)",
+                                6 to "${s.normal} (6)",
+                                9 to "${s.ultra} (9)"
+                            ).forEach { (lvl, lbl) ->
                                 DropdownMenuItem(
                                     text = { Text(lbl) },
                                     onClick = {
@@ -393,17 +503,21 @@ fun CompressDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { encMenu = true }
+                            .clickable { if (format.encryptable) encMenu = true }
                             .padding(vertical = 2.dp)
                     ) {
-                        Text("Encryption", fontSize = 12.5.sp, color = labelColor)
+                        Text(s.encryption, fontSize = 12.5.sp, color = labelColor)
                         Spacer(Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                if (format.encryptable) "AES-256" else "None (not supported)",
+                                when {
+                                    !format.encryptable -> s.noneUnsupported
+                                    useEncryption -> "AES-256"
+                                    else -> "None"
+                                },
                                 fontSize = 16.sp,
                                 color = if (format.encryptable) textColor else labelColor,
                                 modifier = Modifier.weight(1f)
@@ -413,14 +527,25 @@ fun CompressDialog(
                     }
                     DropdownMenu(expanded = encMenu, onDismissRequest = { encMenu = false }) {
                         DropdownMenuItem(
-                            text = { Text(if (format.encryptable) "AES-256" else "None") },
-                            onClick = { encMenu = false }
+                            text = { Text("AES-256") },
+                            onClick = {
+                                encMenu = false
+                                useEncryption = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("None") },
+                            onClick = {
+                                encMenu = false
+                                useEncryption = false
+                                password = ""
+                            }
                         )
                     }
                 }
 
                 // 4. Password input
-                if (format.encryptable) {
+                if (format.encryptable && useEncryption) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -428,7 +553,7 @@ fun CompressDialog(
                         ) {
                             Box(modifier = Modifier.weight(1f)) {
                                 if (password.isEmpty()) {
-                                    Text("Password (optional)", color = labelColor, fontSize = 15.5.sp)
+                                    Text(s.passwordOptional, color = labelColor, fontSize = 15.5.sp)
                                 }
                                 BasicTextField(
                                     value = password,
@@ -475,7 +600,7 @@ fun CompressDialog(
                         }
                     }
                     Spacer(Modifier.width(12.dp))
-                    Text("Delete source files after compression", fontSize = 14.5.sp, color = textColor)
+                    Text(s.deleteSourceAfterCompress, fontSize = 14.5.sp, color = textColor)
                 }
 
                 // 6. Footer buttons
@@ -484,27 +609,85 @@ fun CompressDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Cancel", color = accentLight, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text(s.cancel, color = accentLight, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     }
                     Spacer(Modifier.width(12.dp))
                     TextButton(
                         onClick = {
+                            val sources = selectedPaths.value.map { File(it) }
                             onConfirm(
                                 name,
                                 format,
-                                if (format.encryptable) password.ifEmpty { null } else null,
+                                if (format.encryptable && useEncryption) password.ifEmpty { null } else null,
                                 level,
-                                deleteSource
+                                deleteSource,
+                                sources,
+                                File(destDir.trim().ifEmpty { defaultDestDir })
                             )
                         },
-                        enabled = name.isNotBlank()
+                        enabled = name.isNotBlank() && selectedPaths.value.isNotEmpty()
                     ) {
-                        Text("OK", color = accentLight, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text(s.ok, color = accentLight, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+fun AboutDialog(onDismiss: () -> Unit) {
+    val s = LocalStrings.current
+    val context = LocalContext.current
+    val accentLight = Color(0xFFB5B0EB)
+    val labelColor = Color(0xFF9A9AA6)
+    val textColor = Color(0xFFF0F0F4)
+    val repoUrl = "https://github.com/sunandar3221/OpenZ"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E1E24),
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text("OpenZ 1.5.1", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(s.developer, fontSize = 13.sp, color = labelColor, modifier = Modifier.width(108.dp))
+                    Text("sunandar3221", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = textColor)
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(s.repository, fontSize = 13.sp, color = labelColor, modifier = Modifier.width(108.dp))
+                    Text(
+                        text = repoUrl,
+                        fontSize = 13.sp,
+                        color = accentLight,
+                        textDecoration = TextDecoration.Underline,
+                        modifier = Modifier.clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(s.license, fontSize = 13.sp, color = labelColor, modifier = Modifier.width(108.dp))
+                    Text("GPL-3.0", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = textColor)
+                }
+                HorizontalDivider(color = Color(0xFF3A3A44))
+                Text(s.licenseExplanation, fontSize = 12.5.sp, color = labelColor, lineHeight = 18.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.close, color = accentLight)
+            }
+        }
+    )
 }
 
 @Composable

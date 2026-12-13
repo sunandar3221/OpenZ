@@ -2,9 +2,11 @@ package org.openz.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
@@ -129,6 +131,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -157,6 +160,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -182,6 +188,7 @@ sealed interface AppDialog {
     data object Extract : AppDialog
     data object Storages : AppDialog
     data object Plugins : AppDialog
+    data object About : AppDialog
 }
 
 private enum class TopPopup { NONE, STORAGE, VIEW_SORT, OVERFLOW, SELECTION_MENU }
@@ -249,7 +256,7 @@ private fun OpenZAppContent(
     var fabMenuOpen by remember { mutableStateOf(false) }
     var contextEntry by remember { mutableStateOf<FsEntry?>(null) }
     var tappedFile by remember { mutableStateOf<FsEntry?>(null) }
-    var allFiles by remember { mutableStateOf(FileOps.hasAllFilesAccess()) }
+    var hasStorage by remember { mutableStateOf(hasStoragePermission(context)) }
 
     val inMultiSelect = selectionMode != SelectionMode.NONE || state.selected.isNotEmpty()
 
@@ -263,25 +270,64 @@ private fun OpenZAppContent(
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        allFiles = FileOps.hasAllFilesAccess()
-        vm.refresh()
+        hasStorage = hasStoragePermission(context)
+        if (hasStorage) {
+            vm.refresh()
+            vm.refreshStorages()
+        }
     }
     val legacyLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { vm.refresh() }
+    ) {
+        hasStorage = hasStoragePermission(context)
+        if (hasStorage) {
+            vm.refresh()
+            vm.refreshStorages()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val now = hasStoragePermission(context)
+                if (now != hasStorage) {
+                    hasStorage = now
+                    if (now) {
+                        vm.refresh()
+                        vm.refreshStorages()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbarHost.showSnackbar(it) }
     }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            legacyLauncher.launch(
-                arrayOf(
-                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                )
-            )
-        }
+    LaunchedEffect(state.dir, state.archive) {
+        selectionMode = SelectionMode.NONE
+        activePopup = TopPopup.NONE
+    }
+
+    if (!hasStorage) {
+        MandatoryStoragePermissionScreen(
+            onGrant = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    requestAllFiles(context, allFilesLauncher)
+                } else {
+                    legacyLauncher.launch(
+                        arrayOf(
+                            android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        )
+                    )
+                }
+            }
+        )
+        return
     }
 
     val canGoBack = dialog != null || contextEntry != null || tappedFile != null || selectionActionsOpen ||
@@ -419,7 +465,8 @@ private fun OpenZAppContent(
                         onSettings = {
                             vm.refreshPrivilege()
                             settingsOpen = true
-                        }
+                        },
+                        onAbout = { dialog = AppDialog.About }
                     )
                 } else if (searching) {
                     SearchTopBar(
@@ -454,7 +501,8 @@ private fun OpenZAppContent(
                         onSettings = {
                             vm.refreshPrivilege()
                             settingsOpen = true
-                        }
+                        },
+                        onAbout = { dialog = AppDialog.About }
                     )
                     SearchFilterRow(
                         active = activeFilter,
@@ -497,7 +545,8 @@ private fun OpenZAppContent(
                         onSettings = {
                             vm.refreshPrivilege()
                             settingsOpen = true
-                        }
+                        },
+                        onAbout = { dialog = AppDialog.About }
                     )
                 }
             }
@@ -586,12 +635,6 @@ private fun OpenZAppContent(
                 if (!state.loading) userRefreshing = false
             }
             Column(modifier = Modifier.fillMaxSize()) {
-                if (!allFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    PermissionBanner(
-                        onGrant = { requestAllFiles(context, allFilesLauncher) },
-                        onDismiss = { allFiles = true }
-                    )
-                }
                 AnimatedVisibility(visible = !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.15f || userRefreshing)) {
                     StorageInfoStrip(
                         dir = File(state.dir),
@@ -618,7 +661,15 @@ private fun OpenZAppContent(
                     when (selectionMode) {
                         SelectionMode.FULL_ROW -> vm.toggleSelect(entry.name)
                         SelectionMode.ICON_ONLY, SelectionMode.NONE -> {
-                            if (entry.isDirectory) vm.click(entry) else tappedFile = entry
+                            if (entry.isDirectory) {
+                                if (selectionMode == SelectionMode.ICON_ONLY) {
+                                    selectionMode = SelectionMode.NONE
+                                    vm.clearSelection()
+                                }
+                                vm.click(entry)
+                            } else {
+                                tappedFile = entry
+                            }
                         }
                     }
                 }
@@ -1023,9 +1074,12 @@ private fun OpenZAppContent(
         AppDialog.Compress -> CompressDialog(
             defaultName = defaultArchiveName(state),
             defaultLevel = state.settings.compressionLevel,
+            defaultDestDir = state.dir,
+            availableEntries = state.entries,
+            initialSources = state.selection.map { it.toFile() },
             onDismiss = { dialog = null },
-            onConfirm = { name, format, password, level, deleteSource ->
-                vm.compress(name, format, password, level, deleteSource)
+            onConfirm = { name, format, password, level, deleteSource, sources, destDir ->
+                vm.compress(name, format, password, level, deleteSource, sources, destDir)
                 dialog = null
             }
         )
@@ -1056,6 +1110,70 @@ private fun OpenZAppContent(
             },
             onDismiss = { dialog = null }
         )
+        AppDialog.About -> AboutDialog(onDismiss = { dialog = null })
+    }
+}
+
+private fun hasStoragePermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        return FileOps.hasAllFilesAccess()
+    }
+    val read = ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    val write = ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    return read && write
+}
+
+@Composable
+private fun MandatoryStoragePermissionScreen(onGrant: () -> Unit) {
+    val s = LocalStrings.current
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF141418)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Filled.SdStorage,
+                contentDescription = null,
+                tint = Color(0xFF8C8CE0),
+                modifier = Modifier.size(64.dp)
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = s.storagePermissionTitle,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFF0F0F4),
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = s.storagePermissionBody,
+                fontSize = 14.sp,
+                color = Color(0xFF9A9AA6),
+                textAlign = TextAlign.Center,
+                lineHeight = 20.sp
+            )
+            Spacer(Modifier.height(24.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF8C8CE0),
+                modifier = Modifier.clickable(onClick = onGrant)
+            ) {
+                Text(
+                    text = s.grantPermission,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                )
+            }
+        }
     }
 }
 
@@ -1109,7 +1227,8 @@ private fun BrowserTopBar(
     onExtractHere: () -> Unit,
     onRefresh: () -> Unit,
     onPlugins: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onAbout: () -> Unit
 ) {
     val dirFile = File(state.dir)
     val title = if (state.inArchive) {
@@ -1195,7 +1314,8 @@ private fun BrowserTopBar(
                     onExtractHere = onExtractHere,
                     onRefresh = onRefresh,
                     onPlugins = onPlugins,
-                    onSettings = onSettings
+                    onSettings = onSettings,
+                    onAbout = onAbout
                 )
             }
         }
@@ -1218,7 +1338,8 @@ private fun SearchTopBar(
     onCompress: () -> Unit,
     onOpenFile: () -> Unit,
     onPlugins: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onAbout: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -1278,7 +1399,8 @@ private fun SearchTopBar(
                     onExtractHere = {},
                     onRefresh = {},
                     onPlugins = onPlugins,
-                    onSettings = onSettings
+                    onSettings = onSettings,
+                    onAbout = onAbout
                 )
             }
         }
@@ -1341,7 +1463,8 @@ private fun OverflowPopupMenu(
     onExtractHere: () -> Unit,
     onRefresh: () -> Unit,
     onPlugins: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onAbout: () -> Unit
 ) {
     val s = LocalStrings.current
     DropdownMenu(
@@ -1389,6 +1512,10 @@ private fun OverflowPopupMenu(
         OverflowItem(Icons.Filled.Settings, s.settings) {
             onDismiss()
             onSettings()
+        }
+        OverflowItem(Icons.Filled.Info, s.about) {
+            onDismiss()
+            onAbout()
         }
     }
 }
@@ -1787,7 +1914,8 @@ private fun SelectionTopBar(
     onExtractHere: () -> Unit,
     onRefresh: () -> Unit,
     onPlugins: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onAbout: () -> Unit
 ) {
     val s = LocalStrings.current
     Column(modifier = Modifier.background(Color(0xFF1A1A20))) {

@@ -246,12 +246,21 @@ object ArchiveService {
             }
         }
         val files = ArrayList<CollectedFile>()
-        for (src in sources) collectForTar(src, src.name, files)
+        for (src in sources) collectForTar(src, src.name, files, excludePath = dest.absolutePath)
+        if (files.isEmpty()) error("Nothing to compress — select at least one file or folder")
         val totalBytes = files.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
         var doneBytes = 0L
+        var lastPercent = -1
+        fun emitProgress(name: String) {
+            val pct = (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100)
+            if (pct != lastPercent) {
+                lastPercent = pct
+                report(name, pct, 100)
+            }
+        }
         for (item in files) {
             if (cancelled.get()) break
-            report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+            emitProgress(item.name)
             if (item.isDirectory) {
                 val hasChildren = files.any { it !== item && it.name.startsWith("${item.name}/") }
                 if (!hasChildren) {
@@ -267,10 +276,10 @@ object ArchiveService {
                     fileNameInZip = item.name
                     if (item.modified > 0) lastModifiedFileTime = item.modified
                 }
-                ReadAccess.open(item.file).use { raw ->
+                BufferedInputStream(ReadAccess.open(item.file), FileOps.DEFAULT_BUFFER).use { raw ->
                     val counted = CountingInputStream(raw) { n ->
                         doneBytes += n
-                        report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                        emitProgress(item.name)
                     }
                     zip.addStream(counted, entryParams)
                 }
@@ -305,15 +314,24 @@ object ArchiveService {
             )
         }
         val files = ArrayList<CollectedFile>()
-        for (src in sources) collectForTar(src, src.name, files)
+        for (src in sources) collectForTar(src, src.name, files, excludePath = dest.absolutePath)
+        if (files.isEmpty()) error("Nothing to compress — select at least one file or folder")
         val options = LZMA2Options(level.coerceIn(0, 9))
         val totalBytes = files.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
         var doneBytes = 0L
+        var lastPercent = -1
+        fun emitProgress(name: String) {
+            val pct = (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100)
+            if (pct != lastPercent) {
+                lastPercent = pct
+                report(name, pct, 100)
+            }
+        }
         SevenZOutputFile(dest).use { out ->
             out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
             for (item in files) {
                 if (cancelled.get()) break
-                report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                emitProgress(item.name)
                 val directory = item.isDirectory
                 val entry = SevenZArchiveEntry()
                 entry.setName(if (directory && !item.name.endsWith("/")) "${item.name}/" else item.name)
@@ -325,10 +343,10 @@ object ArchiveService {
                 }
                 out.putArchiveEntry(entry)
                 if (!directory) {
-                    ReadAccess.open(item.file).use { input ->
+                    BufferedInputStream(ReadAccess.open(item.file), FileOps.DEFAULT_BUFFER).use { input ->
                         copyInto(input, out) { n ->
                             doneBytes += n
-                            report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                            emitProgress(item.name)
                         }
                     }
                 }
@@ -582,7 +600,8 @@ object ArchiveService {
         cancelled: AtomicBoolean
     ) {
         val files = ArrayList<CollectedFile>()
-        for (src in sources) collectForTar(src, src.name, files)
+        for (src in sources) collectForTar(src, src.name, files, excludePath = dest.absolutePath)
+        if (files.isEmpty()) error("Nothing to compress — select at least one file or folder")
         val totalBytes = files.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
         var doneBytes = 0L
         val raw = BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER)
@@ -634,14 +653,20 @@ object ArchiveService {
         val modified: Long
     )
 
-    private fun collectForTar(file: File, name: String, out: MutableList<CollectedFile>) {
+    private fun collectForTar(
+        file: File,
+        name: String,
+        out: MutableList<CollectedFile>,
+        excludePath: String? = null
+    ) {
+        if (excludePath != null && file.absolutePath == excludePath) return
         val isDir = ReadAccess.isDirectory(file)
         val size = if (isDir) 0L else ReadAccess.length(file)
         val modified = ReadAccess.lastModified(file)
         out += CollectedFile(file, name, isDir, size, modified)
         if (isDir) {
             ReadAccess.list(file)?.sortedBy { it.file.name }?.forEach { child ->
-                collectForTar(child.file, "$name/${child.file.name}", out)
+                collectForTar(child.file, "$name/${child.file.name}", out, excludePath)
             }
         }
     }
@@ -888,13 +913,18 @@ object ArchiveService {
     ) {
         val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
         var current = startBytes
+        var lastPct = -1
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
             out.write(buffer, 0, read)
             current += read
             onAdded(read.toLong())
-            report(name, (current * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+            val pct = (current * 100 / totalBytes).toInt().coerceIn(0, 100)
+            if (pct != lastPct) {
+                lastPct = pct
+                report(name, pct, 100)
+            }
         }
     }
 

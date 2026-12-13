@@ -785,14 +785,26 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ compress / extract
 
-    fun compress(name: String, format: ArchiveFormat, password: String?, level: Int, deleteSource: Boolean = false) {
+    fun compress(
+        name: String,
+        format: ArchiveFormat,
+        password: String?,
+        level: Int,
+        deleteSource: Boolean = false,
+        customSources: List<File>? = null,
+        customDestDir: File? = null
+    ) {
         val state = _ui.value
         if (state.inArchive) {
             message("Cannot compress inside an archive")
             return
         }
-        val dir = File(state.dir)
-        val sources = state.selection.map { it.toFile() }.ifEmpty { listOf(dir) }
+        val dir = customDestDir ?: File(state.dir)
+        val sources = (customSources ?: state.selection.map { it.toFile() }).filter { WriteAccess.exists(it) }
+        if (sources.isEmpty()) {
+            message("Select at least one file or folder")
+            return
+        }
         val fileName = if (name.contains('.')) name else ArchiveFormat.suggestedName(format, name)
         val dest = File(dir, fileName)
         if (WriteAccess.exists(dest)) {
