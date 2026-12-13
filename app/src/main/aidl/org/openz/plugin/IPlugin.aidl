@@ -1,5 +1,7 @@
 package org.openz.plugin;
 
+import org.openz.plugin.IPluginHost;
+
 /**
  * Entry point of an OpenZ plugin. The plugin app exports a service with the intent filter
  * `org.openz.plugin.BIND`; OpenZ binds it and talks to this interface.
