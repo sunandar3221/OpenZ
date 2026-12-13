@@ -582,6 +582,127 @@ object ArchiveService {
         return errors
     }
 
+    // ---------------------------------------------------------------- single entry
+
+    /** Extracts one entry, used by preview and the text viewer. */
+    fun extractEntry(
+        file: File,
+        format: ArchiveFormat,
+        password: String?,
+        entryName: String,
+        dest: File
+    ): Boolean {
+        val name = entryName.replace('\\', '/').trimStart('/')
+        return when (format) {
+            ArchiveFormat.ZIP -> extractZipEntry(file, password, name, dest)
+            ArchiveFormat.RAR -> extractRarEntry(file, password, name, dest)
+            ArchiveFormat.SEVEN_ZIP -> extractSevenZipEntry(file, password, name, dest)
+            else -> extractTarEntry(file, format, name, dest)
+        }
+    }
+
+    private fun sameName(candidate: String?, name: String): Boolean =
+        candidate != null && candidate.replace('\\', '/').trimStart('/') == name
+
+    private fun copyStream(input: InputStream, dest: File) {
+        dest.parentFile?.mkdirs()
+        BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+            input.copyTo(out, FileOps.DEFAULT_BUFFER)
+        }
+    }
+
+    private fun extractZipEntry(file: File, password: String?, name: String, dest: File): Boolean {
+        val zip = zipFile(file, password)
+        val header = try {
+            zip.fileHeaders.firstOrNull { sameName(it.fileName, name) }
+        } catch (e: Exception) {
+            throw mapZipError(e, password)
+        } ?: return false
+        if (header.isDirectory) {
+            dest.mkdirs()
+            return true
+        }
+        zip.getInputStream(header).use { copyStream(it, dest) }
+        return true
+    }
+
+    private fun extractRarEntry(file: File, password: String?, name: String, dest: File): Boolean {
+        val archive = Archive(file)
+        try {
+            if (!password.isNullOrEmpty()) archive.setPassword(password)
+            val header = archive.fileHeaders?.firstOrNull { sameName(it.fileName, name) } ?: return false
+            if (header.isDirectory) {
+                dest.mkdirs()
+                return true
+            }
+            dest.parentFile?.mkdirs()
+            dest.outputStream().use { archive.extractFile(header, it) }
+            return true
+        } finally {
+            archive.close()
+        }
+    }
+
+    private fun extractSevenZipEntry(file: File, password: String?, name: String, dest: File): Boolean {
+        sevenZip(file, password).use { zf ->
+            var entry = zf.nextEntry
+            val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+            while (entry != null) {
+                if (sameName(entry.name, name)) {
+                    if (entry.isDirectory) {
+                        dest.mkdirs()
+                        return true
+                    }
+                    dest.parentFile?.mkdirs()
+                    dest.outputStream().use { out ->
+                        while (true) {
+                            val read = zf.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    return true
+                }
+                entry = zf.nextEntry
+            }
+        }
+        return false
+    }
+
+    private fun extractTarEntry(file: File, format: ArchiveFormat, name: String, dest: File): Boolean {
+        if (format.isSingleStream) {
+            if (singleStreamName(file, format) != name) return false
+            singleStreamInput(file, format).use { copyStream(it, dest) }
+            return true
+        }
+        TarArchiveInputStream(tarInput(file, format)).use { tin ->
+            var entry: TarArchiveEntry? = tin.nextEntry
+            while (entry != null) {
+                if (sameName(entry.name, name)) {
+                    if (entry.isDirectory) {
+                        dest.mkdirs()
+                        return true
+                    }
+                    dest.parentFile?.mkdirs()
+                    BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+                        val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+                        var remaining = entry.size
+                        while (remaining > 0) {
+                            val want = minOf(buffer.size.toLong(), remaining).toInt()
+                            val read = tin.read(buffer, 0, want)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            remaining -= read
+                        }
+                    }
+                    return true
+                }
+                entry = tin.nextEntry
+            }
+        }
+        return false
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private fun safeResolve(root: File, entryName: String): File {

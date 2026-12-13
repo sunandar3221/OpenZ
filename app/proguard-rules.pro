@@ -1,8 +1,40 @@
-# OpenZ is not obfuscated yet (release builds run without R8).
-# Keep archive-engine reflection targets alive for future minified builds.
--keep class org.tukaani.xz.** { *; }
--keep class org.apache.commons.compress.** { *; }
+# OpenZ release builds run through R8 (minify + resource shrinking).
+# Archive engines and the Shizuku user service are reached by class name, so keep them.
+
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
+# Entry points
+-keep class org.openz.MainActivity { *; }
+-keep class org.openz.OpenZApplication { *; }
+
+# Shizuku user service: instantiated by name inside a process started by Shizuku
+-keep class org.openz.core.priv.ShellService { *; }
+-keep class org.openz.shell.** { *; }
+
+# Archive engines
 -keep class net.lingala.zip4j.** { *; }
+-keep class org.apache.commons.compress.** { *; }
+-keep class org.tukaani.xz.** { *; }
 -keep class com.github.junrar.** { *; }
 -dontwarn org.slf4j.**
 -dontwarn javax.annotation.**
+-dontwarn org.apache.commons.compress.**
+# Optional Commons Compress backends that are not bundled.
+-dontwarn org.tukaani.xz.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.**
+-dontwarn com.aayushatharva.brotli4j.**
+-dontwarn org.osgi.**
+-dontwarn org.apache.hadoop.**
+
+# Shizuku / Sui
+-keep class rikka.shizuku.** { *; }
+-keep class rikka.sui.** { *; }
+-keep class moe.shizuku.** { *; }
+
+# Coil / OkHttp
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**

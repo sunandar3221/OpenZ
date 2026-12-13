@@ -7,13 +7,15 @@ import org.openz.core.archive.ArchiveFormat
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
 import java.io.File
-import java.text.DecimalFormat
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 enum class SortBy { NAME, SIZE, DATE, TYPE }
+
+private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
 
 typealias Reporter = (detail: String, current: Int, total: Int) -> Unit
 
@@ -29,10 +31,11 @@ object FileOps {
     fun hasAllFilesAccess(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
-    fun storageRoots(context: Context): List<File> {
+    fun storageRoots(context: Context, privileged: Boolean = false): List<File> {
         val roots = LinkedHashSet<File>()
         roots += Environment.getExternalStorageDirectory()
         roots += Environment.getRootDirectory()
+        if (privileged) roots += File("/data")
         val storage = File("/storage")
         storage.listFiles()?.sortedBy { it.name }?.forEach { if (it.isDirectory && it.canRead()) roots += it }
         // App-specific external dirs expose secondary volumes on Android 9 and below.
@@ -48,27 +51,29 @@ object FileOps {
         return roots.filter { it.isDirectory }.distinctBy { it.absolutePath }
     }
 
-    fun list(dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry> {
-        val files = dir.listFiles() ?: return emptyList()
+    /** Null when the directory cannot be listed with app permissions. */
+    fun list(dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry>? {
+        val files = dir.listFiles() ?: return null
         val entries = ArrayList<FsEntry>(files.size)
         for (f in files) {
             val hidden = f.name.startsWith(".")
             if (hidden && !showHidden) continue
-            val format = if (f.isDirectory) null else ArchiveFormat.detect(f.name)
+            val directory = f.isDirectory
             entries += FsEntry(
                 name = f.name,
                 path = f.absolutePath,
-                isDirectory = f.isDirectory,
-                size = if (f.isDirectory) 0L else f.length(),
+                isDirectory = directory,
+                size = if (directory) 0L else f.length(),
                 modified = f.lastModified(),
-                kind = when {
-                    f.isDirectory -> EntryKind.FOLDER
-                    format != null -> EntryKind.ARCHIVE
-                    else -> EntryKind.FILE
-                },
-                format = format
+                kind = EntryKind.of(f.name, directory),
+                format = if (directory) null else ArchiveFormat.detect(f.name)
             )
         }
+        return order(entries, sortBy, ascending)
+    }
+
+    /** Sorts and puts directories first, like ZArchiver. */
+    fun order(entries: List<FsEntry>, sortBy: SortBy, ascending: Boolean): List<FsEntry> {
         val comparator: Comparator<FsEntry> = when (sortBy) {
             SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortBy.SIZE -> compareBy { it.size }
@@ -77,7 +82,6 @@ object FileOps {
         }
         val sorted = entries.sortedWith(comparator)
         val ordered = if (ascending) sorted else sorted.reversed()
-        // Directories first, like ZArchiver.
         return ordered.filter { it.isDirectory } + ordered.filterNot { it.isDirectory }
     }
 
@@ -93,11 +97,13 @@ object FileOps {
             value /= 1024
             unit++
         }
-        return DecimalFormat("0.#").format(value) + " " + units[unit]
+        val rounded = (value * 10).roundToInt() / 10.0
+        val text = if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString() else rounded.toString()
+        return "$text ${units[unit]}"
     }
 
     fun humanDate(millis: Long): String =
-        if (millis <= 0) "" else SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(millis))
+        if (millis <= 0) "" else Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DATE_FORMAT)
 
     fun uniqueChild(dir: File, name: String): File {
         var candidate = File(dir, name)

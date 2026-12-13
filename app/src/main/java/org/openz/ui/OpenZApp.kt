@@ -39,14 +39,20 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
@@ -75,12 +81,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import org.openz.core.archive.ArchiveFormat
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.SortBy
@@ -104,13 +115,21 @@ sealed interface AppDialog {
 fun OpenZApp(vm: BrowserViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val preview by vm.preview.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     val snackbarHost = remember { SnackbarHostState() }
     var settingsOpen by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<AppDialog?>(null) }
     var searching by remember { mutableStateOf(false) }
     var allFiles by remember { mutableStateOf(FileOps.hasAllFilesAccess()) }
+
+    val openFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { vm.openUri(it) } }
+    val saveCopyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri -> uri?.let { vm.exportSelection(it) } }
 
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -155,11 +174,14 @@ fun OpenZApp(vm: BrowserViewModel) {
     if (settingsOpen) {
         SettingsScreen(
             settings = state.settings,
+            shizukuAvailable = state.shizukuAvailable,
+            shizukuGranted = state.shizukuGranted,
             onBack = { settingsOpen = false },
             onShowHidden = vm::toggleShowHidden,
             onAmoled = vm::setAmoled,
             onConfirmDelete = vm::setConfirmDelete,
-            onLevel = vm::setCompressionLevel
+            onLevel = vm::setCompressionLevel,
+            onRequestShizuku = vm::requestShizuku
         )
         return
     }
@@ -173,12 +195,16 @@ fun OpenZApp(vm: BrowserViewModel) {
                     BrowserTopBar(
                         state = state,
                         onSort = { dialog = AppDialog.Sort },
-                        onSettings = { settingsOpen = true },
+                        onSettings = {
+                            vm.refreshPrivilege()
+                            settingsOpen = true
+                        },
                         onShowHidden = vm::toggleShowHidden,
                         onSelectAll = vm::selectAll,
                         onStorages = { dialog = AppDialog.Storages },
                         onExtractHere = { vm.extractHere() },
                         onRefresh = vm::refresh,
+                        onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                         onToggleSearch = {
                             if (searching) vm.setQuery("")
                             searching = !searching
@@ -208,7 +234,11 @@ fun OpenZApp(vm: BrowserViewModel) {
                     onShowHidden = vm::toggleShowHidden,
                     onStorages = { dialog = AppDialog.Storages },
                     onExtract = { dialog = AppDialog.Extract },
-                    onSettings = { settingsOpen = true }
+                    onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
+                    onSettings = {
+                        vm.refreshPrivilege()
+                        settingsOpen = true
+                    }
                 )
             } else {
                 SelectionBottomBar(
@@ -224,6 +254,13 @@ fun OpenZApp(vm: BrowserViewModel) {
                     },
                     onCompress = { dialog = AppDialog.Compress },
                     onExtract = { dialog = AppDialog.Extract },
+                    onSaveCopy = {
+                        val single = state.selection.firstOrNull()
+                        if (single != null) saveCopyLauncher.launch(single.name)
+                    },
+                    onText = {
+                        state.selection.firstOrNull()?.let { vm.openText(it.toFile()) }
+                    },
                     onProperties = {
                         state.selection.firstOrNull()?.let { dialog = AppDialog.Properties(it) }
                     }
@@ -252,7 +289,11 @@ fun OpenZApp(vm: BrowserViewModel) {
                 }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(state.visibleEntries, key = { it.path }) { entry ->
+                    items(
+                        items = state.visibleEntries,
+                        key = { it.path },
+                        contentType = { it.kind }
+                    ) { entry ->
                         EntryRow(
                             entry = entry,
                             selected = entry.name in state.selected,
@@ -278,6 +319,10 @@ fun OpenZApp(vm: BrowserViewModel) {
                 }
             }
         }
+    }
+
+    preview?.let { file ->
+        ImageViewerDialog(file = file, name = file.name, onDismiss = vm::closePreview)
     }
 
     progress?.let { ProgressDialog(it, onCancel = vm::cancelTask) }
@@ -371,7 +416,8 @@ private fun defaultArchiveName(state: BrowserUiState): String {
 private fun defaultExtractDest(state: BrowserUiState): String {
     val archive = state.archive
     return if (archive != null) {
-        File(archive.file.parentFile ?: File("/"), archive.file.nameWithoutExtension).absolutePath
+        val base = archive.sourceDir ?: File("/")
+        File(base, archive.name.substringBeforeLast('.', archive.name)).absolutePath
     } else {
         state.dir
     }
@@ -400,7 +446,8 @@ private fun BrowserTopBar(
     onSelectAll: () -> Unit,
     onStorages: () -> Unit,
     onExtractHere: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenFile: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
     val title = if (state.inArchive) state.archive?.name ?: "Archive" else File(state.dir).name.ifEmpty { "/" }
@@ -435,6 +482,13 @@ private fun BrowserTopBar(
                 Icon(Icons.Filled.MoreVert, contentDescription = "More")
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Open file…") },
+                    onClick = {
+                        menu = false
+                        onOpenFile()
+                    }
+                )
                 DropdownMenuItem(
                     text = { Text("Select all") },
                     onClick = {
@@ -521,7 +575,7 @@ private fun PathBar(
     onOpenDir: (String) -> Unit,
     onArchivePath: (String) -> Unit
 ) {
-    val crumbs = remember(state.dir, state.archive?.file?.absolutePath, state.archive?.innerPath) {
+    val crumbs = remember(state.dir, state.archive?.name, state.archive?.innerPath) {
         val out = ArrayList<Pair<String, String>>()
         val archive = state.archive
         if (archive != null) {
@@ -641,6 +695,8 @@ private fun EntryRow(
     onLongClick: () -> Unit
 ) {
     val background = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else Color.Transparent
+    val context = LocalContext.current
+    val subtitleText = remember(entry, inArchive) { subtitle(entry, inArchive) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -653,12 +709,27 @@ private fun EntryRow(
             modifier = Modifier.size(38.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = iconFor(entry),
-                contentDescription = null,
-                modifier = Modifier.size(30.dp),
-                tint = tintFor(entry)
-            )
+            if (!inArchive && entry.kind == EntryKind.IMAGE) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(File(entry.path))
+                        .size(96, 96)
+                        .crossfade(false)
+                        .build(),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(5.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    imageVector = iconFor(entry),
+                    contentDescription = null,
+                    modifier = Modifier.size(30.dp),
+                    tint = tintFor(entry)
+                )
+            }
         }
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -670,7 +741,7 @@ private fun EntryRow(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = subtitle(entry, inArchive),
+                text = subtitleText,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -701,12 +772,19 @@ private fun EntryRow(
 private fun iconFor(entry: FsEntry): ImageVector = when {
     entry.isDirectory -> Icons.Filled.Folder
     entry.kind == EntryKind.ARCHIVE -> Icons.Filled.Archive
+    entry.kind == EntryKind.IMAGE -> Icons.Filled.Image
+    entry.kind == EntryKind.VIDEO -> Icons.Filled.Movie
+    entry.kind == EntryKind.TEXT -> Icons.Filled.Description
     else -> Icons.Filled.InsertDriveFile
 }
 
 private fun tintFor(entry: FsEntry): Color = when {
     entry.isDirectory -> Color(0xFFFFCA28)
     entry.kind == EntryKind.ARCHIVE -> Color(0xFF9CCC65)
+    entry.kind == EntryKind.IMAGE -> Color(0xFF4FC3F7)
+    entry.kind == EntryKind.VIDEO -> Color(0xFFBA68C8)
+    entry.kind == EntryKind.AUDIO -> Color(0xFFFF8A65)
+    entry.kind == EntryKind.TEXT -> Color(0xFF80CBC4)
     else -> Color(0xFF90A4AE)
 }
 
@@ -737,6 +815,7 @@ private fun BrowserBottomBar(
     onShowHidden: () -> Unit,
     onStorages: () -> Unit,
     onExtract: () -> Unit,
+    onOpenFile: () -> Unit,
     onSettings: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -761,6 +840,13 @@ private fun BrowserBottomBar(
             Box {
                 BarButton(Icons.Filled.MoreVert, "More", onClick = { menu = true })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Open file…") },
+                        onClick = {
+                            menu = false
+                            onOpenFile()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Select all") },
                         onClick = {
@@ -811,8 +897,11 @@ private fun SelectionBottomBar(
     onRename: () -> Unit,
     onCompress: () -> Unit,
     onExtract: () -> Unit,
+    onSaveCopy: () -> Unit,
+    onText: () -> Unit,
     onProperties: () -> Unit
 ) {
+    val single = state.selection.size == 1 && state.selection.firstOrNull()?.isDirectory == false
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Row(
             modifier = Modifier
@@ -838,7 +927,9 @@ private fun SelectionBottomBar(
                 enabled = state.inArchive || state.selection.any { it.format != null },
                 onClick = onExtract
             )
-            BarButton(Icons.Filled.Search, "Info", onClick = onProperties)
+            BarButton(Icons.Filled.Description, "Text", enabled = single, onClick = onText)
+            BarButton(Icons.Filled.Save, "Save", enabled = single, onClick = onSaveCopy)
+            BarButton(Icons.Filled.Info, "Info", onClick = onProperties)
         }
     }
 }

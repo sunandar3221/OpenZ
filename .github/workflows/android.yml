@@ -58,12 +58,16 @@ jobs:
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build debug and release APKs
-        run: gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+        run: |
+          gradle :app:assembleDebug :app:assembleRelease \
+                 :text:assembleDebug :text:assembleRelease \
+                 --no-daemon --stacktrace
 
       - name: Collect APKs
         run: |
           mkdir -p artifacts
           find app/build/outputs/apk -name '*.apk' -exec cp {} artifacts/ \;
+          find text/build/outputs/apk -name '*.apk' -exec sh -c 'cp "$1" "artifacts/text-$(basename "$1")"' _ {} \;
           ls -l artifacts
 
       - name: Upload APKs
@@ -82,7 +86,12 @@ jobs:
           body: |
             OpenZ ${{ github.ref_name }} — GPL-3.0.
 
-            `app-debug.apk` is installable as-is. `app-release-unsigned.apk` must be
-            signed (for example `apksigner sign --ks my.jks app-release-unsigned.apk`)
-            before it can be installed. Set the `OPENZ_KEYSTORE_*` repository secrets
-            to have CI produce a properly signed `app-release.apk`.
+            Two apps ship in this release:
+
+            - `app-*.apk` — OpenZ, the archive manager.
+            - `text-*.apk` — OpenZ Teks, the standalone text viewer/editor.
+
+            Both are signed with the CI debug key unless the `OPENZ_KEYSTORE_*`
+            repository secrets are set, so they install directly. Replacing them
+            later with a release-key build requires an uninstall first because the
+            signing keys differ.

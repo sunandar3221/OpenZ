@@ -1,24 +1,52 @@
 package org.openz
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import org.openz.ui.BrowserViewModel
 import org.openz.ui.OpenZApp
 import org.openz.ui.theme.OpenZTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val vm: BrowserViewModel by viewModels()
+    private var lastHandled: Uri? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val vm: BrowserViewModel = viewModel()
             val state by vm.ui.collectAsStateWithLifecycle()
             OpenZTheme(amoled = state.settings.amoled) {
                 OpenZApp(vm)
             }
         }
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refreshPrivilege()
+    }
+
+    /** Handles "open with OpenZ" handovers: content:// from SAF/other apps and file:// paths. */
+    @Suppress("DEPRECATION")
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) return
+        val uri: Uri? = intent.data ?: intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        if (uri == null || uri == lastHandled) return
+        lastHandled = uri
+        vm.openUri(uri)
     }
 }

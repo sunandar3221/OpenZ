@@ -20,9 +20,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -34,11 +39,14 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: Settings,
+    shizukuAvailable: Boolean,
+    shizukuGranted: Boolean,
     onBack: () -> Unit,
     onShowHidden: () -> Unit,
     onAmoled: (Boolean) -> Unit,
     onConfirmDelete: (Boolean) -> Unit,
-    onLevel: (Int) -> Unit
+    onLevel: (Int) -> Unit,
+    onRequestShizuku: () -> Unit
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -82,22 +90,45 @@ fun SettingsScreen(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                var level by remember(settings.compressionLevel) {
+                    mutableStateOf(settings.compressionLevel.toFloat())
+                }
                 Text("Default compression level", fontSize = 15.sp)
                 Text(
-                    "Current: ${settings.compressionLevel}",
+                    "Current: ${level.roundToInt()}",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = settings.compressionLevel.toFloat(),
-                    onValueChange = { onLevel(it.roundToInt()) },
+                    value = level,
+                    onValueChange = { level = it },
+                    onValueChangeFinished = { onLevel(level.roundToInt()) },
                     valueRange = 0f..9f,
                     steps = 8
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("Shizuku (optional)", fontSize = 15.sp)
+                Text(
+                    when {
+                        !shizukuAvailable ->
+                            "Shizuku is not running. Install or start Shizuku to browse protected paths such as /data."
+                        shizukuGranted ->
+                            "Access granted. Protected paths like /data can be browsed and opened."
+                        else ->
+                            "Shizuku is running. Grant the API permission to browse protected paths."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (shizukuAvailable && !shizukuGranted) {
+                    TextButton(onClick = onRequestShizuku) { Text("Grant Shizuku access") }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.0.0", fontSize = 15.sp)
+                Text("OpenZ 1.1.0", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",

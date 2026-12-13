@@ -23,9 +23,15 @@ Artefak `openz-apks` berisi:
 
 | File | Keterangan |
 | --- | --- |
-| `app-debug.apk` | debug, langsung bisa di-install |
-| `app-release.apk` | release, hanya muncul jika secrets signing diisi |
-| `app-release-unsigned.apk` | release tanpa signing |
+| `app-debug.apk` | OpenZ debug, langsung bisa di-install |
+| `app-release.apk` | OpenZ release (R8), signed dengan release key jika secrets tersedia |
+| `text-debug.apk` | OpenZ Teks debug, langsung bisa di-install |
+| `text-release.apk` | OpenZ Teks release (R8) |
+
+Build release kini mengaktifkan R8 (`isMinifyEnabled` + `isShrinkResources`).
+Kalau secrets signing tidak diisi, APK release ditandatangani dengan debug key
+supaya tetap bisa di-install — konsekuensinya, mengganti ke build ber-key rilis
+nantinya butuh uninstall dulu.
 
 Tag `v*` otomatis membuat GitHub Release dengan APK terlampir.
 
@@ -40,7 +46,7 @@ OPENZ_KEY_ALIAS
 OPENZ_KEY_PASSWORD
 ```
 
-Tanpa secrets, build tetap sukses dan menghasilkan APK unsigned.
+Tanpa secrets, build tetap sukses: APK release ditandatangani dengan debug key.
 Untuk build lokal (tidak disarankan di repo ini), buat `keystore.properties`
 dengan kunci `OPENZ_KEYSTORE_PATH`, `OPENZ_KEYSTORE_PASSWORD`, `OPENZ_KEY_ALIAS`,
 `OPENZ_KEY_PASSWORD`.
@@ -50,13 +56,18 @@ dengan kunci `OPENZ_KEYSTORE_PATH`, `OPENZ_KEYSTORE_PASSWORD`, `OPENZ_KEY_ALIAS`
 Browser berkas:
 
 - Daftar berkas/folder dengan ikon per tipe, ukuran, tanggal, rasio kompresi
+- Thumbnail gambar langsung di daftar berkas
 - Breadcrumb path yang bisa diklik (termasuk di dalam arsip)
 - Multi-select (tekan lama), pilih semua, filter nama
 - Salin / pindah / hapus / ganti nama / folder baru, clipboard internal
 - Urut berdasarkan nama, ukuran, tanggal, tipe (naik/turun), folder selalu di atas
 - Tampilkan berkas tersembunyi, tema AMOLED, konfirmasi hapus
-- Pemilih storage (internal, SD card, `/`), akses penuh via `MANAGE_EXTERNAL_STORAGE`
+- Pemilih storage (internal, SD card, `/`, `/data` bila Shizuku aktif),
+  akses penuh via `MANAGE_EXTERNAL_STORAGE`
 - Buka berkas dengan aplikasi lain lewat `FileProvider`
+- "Open with OpenZ" untuk arsip maupun berkas lain dari file manager / notifikasi unduhan
+- "Open file…" (`ACTION_OPEN_DOCUMENT`) dan "Save a copy…" (`ACTION_CREATE_DOCUMENT`)
+  untuk berkas dari aplikasi lain yang hanya memberi `content://`
 
 Arsip:
 
@@ -64,10 +75,31 @@ Arsip:
 - Ekstrak: ZIP, TAR (+gz/bz2/xz), 7Z, RAR, GZ, BZ2, XZ
 - Ekstrak ke folder saat ini atau folder tujuan pilihan
 - Jelajah isi arsip, buka satu berkas (ekstrak ke cache lalu `ACTION_VIEW`)
+- Preview gambar di dalam arsip, video dibuka di pemutar bawaan
 - Kata sandi: ZIP (ZipCrypto/AES), 7Z, RAR
 - AES-256 ZIP encryption (`Pro`), level kompresi 0–9, UTF-8 nama berkas
 - Proteksi zip-slip: setiap entry divalidasi sebelum menyentuh filesystem
 - Progres + tombol batal untuk setiap operasi (`viewModelScope` + `AtomicBoolean`)
+
+Privileged access (opsional, Shizuku):
+
+- Status dan tombol izin Shizuku ada di Settings
+- Membaca folder yang ditolak ke aplikasi biasa (contoh `/data`) lewat user service
+  yang berjalan di proses shell/root
+- Berkas yang tidak bisa dibuka langsung disalin ke cache dulu, lalu dibuka normal
+- Tanpa Shizuku semuanya tetap jalan untuk storage yang diizinkan Android
+
+## OpenZ Teks
+
+Modul `:text`, aplikasi terpisah (paket `org.openz.text`, label "OpenZ Teks"):
+
+- Buka/sunting teks, deteksi BOM UTF-8/UTF-16, fallback UTF-8
+- Find dengan penanda jumlah hasil, lompat ke hasil berikutnya
+- Wrap/unwrap baris, ukuran font, mode baca-saja untuk berkas > 2 MB
+- Simpan ke `content://` (lewat `ACTION_CREATE_DOCUMENT`) atau ke path file
+- Menerima `ACTION_VIEW` / `ACTION_EDIT` / `ACTION_SEND` untuk `text/*`,
+  `application/json`, `application/xml`, dan sejenisnya
+- OpenZ mengarahkan berkas teks (termasuk dari dalam arsip) ke OpenZ Teks bila terpasang
 
 ## Perbedaan yang diketahui
 
@@ -76,9 +108,9 @@ Tidak ada klaim paritas 100%. Yang belum ada di build ini:
 - Membuat arsip **7Z** dan **RAR** (butuh binary 7-Zip; RAR memang read-only)
 - **RAR5** belum didukung junrar (RAR4 jalan)
 - Split/multi-volume archive saat membuat ZIP
-- Root access (superuser) untuk `/data`
-- SAF/`content://` (semua akses memakai path filesystem langsung)
-- Preview gambar/video di dalam arsip, thumbnail
+- Root access (superuser) penuh — Shizuku memberi akses level shell, bukan root
+- Menulis balik ke path sistem lewat Shizuku (yang tersedia: daftar, baca, salin ke cache)
+- Edit video di dalam arsip; video diekstrak dulu lalu dibuka pemutar eksternal
 
 ## Lisensi
 
