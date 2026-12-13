@@ -32,6 +32,7 @@ import org.openz.core.plugin.PluginInfo
 import org.openz.core.plugin.PluginManager
 import org.openz.core.priv.ShizukuShell
 import org.openz.data.Settings
+import org.openz.data.ViewMode
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -709,6 +710,32 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCompressionLevel(level: Int) = applySettings(_ui.value.settings.copy(compressionLevel = level), reload = false)
 
+    fun setViewMode(mode: ViewMode) = applySettings(_ui.value.settings.copy(viewMode = mode), reload = false)
+
+    fun copySingle(entry: FsEntry, move: Boolean) {
+        if (_ui.value.inArchive) {
+            message("Entries inside an archive are read-only")
+            return
+        }
+        val file = entry.toFile()
+        _ui.update { it.copy(clipboard = Clipboard(listOf(file), move, _ui.value.dir)) }
+        message(if (move) "Ready to move ${entry.name}" else "Copied ${entry.name}")
+    }
+
+    fun deleteSingle(entry: FsEntry) {
+        if (_ui.value.inArchive) {
+            message("Entries inside an archive are read-only")
+            return
+        }
+        val file = entry.toFile()
+        startTask("Deleting ${entry.name}") { task ->
+            val errors = withContext(Dispatchers.IO) {
+                FileOps.delete(listOf(file), { d, c, t -> task.report(d, c, t) }, task.cancelled)
+            }
+            message(if (errors.isEmpty()) "Deleted ${entry.name}" else "Delete failed")
+        }
+    }
+
     private fun applySettings(settings: Settings, reload: Boolean) {
         if (_ui.value.settings == settings) return
         settings.write(prefs)
@@ -722,7 +749,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ compress / extract
 
-    fun compress(name: String, format: ArchiveFormat, password: String?, level: Int) {
+    fun compress(name: String, format: ArchiveFormat, password: String?, level: Int, deleteSource: Boolean = false) {
         val state = _ui.value
         if (state.inArchive) {
             message("Cannot compress inside an archive")
@@ -741,6 +768,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 ArchiveService.create(sources, dest, format, password, level,
                     { d, c, t -> task.report(d, c, t) }, task.cancelled,
                     scratchDir = File(context.cacheDir, "compress"))
+                if (deleteSource && !task.cancelled.get()) {
+                    FileOps.delete(sources, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                }
             }
             _ui.update { it.copy(selected = emptySet()) }
             message(if (task.cancelled.get()) "Cancelled" else "Created $fileName")

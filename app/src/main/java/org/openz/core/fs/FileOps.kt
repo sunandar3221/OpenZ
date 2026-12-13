@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
 enum class SortBy { NAME, SIZE, DATE, TYPE }
 
 private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+private val SHORT_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yy")
 
 typealias Reporter = (detail: String, current: Int, total: Int) -> Unit
 
@@ -66,6 +67,7 @@ object FileOps {
                 size = if (directory) 0L else f.length(),
                 modified = f.lastModified(),
                 kind = EntryKind.of(f.name, directory),
+                childCount = if (directory) (f.list()?.size ?: -1) else -1,
                 format = if (directory) null else ArchiveFormat.detect(f.name)
             )
         }
@@ -104,6 +106,16 @@ object FileOps {
 
     fun humanDate(millis: Long): String =
         if (millis <= 0) "" else Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DATE_FORMAT)
+
+    fun shortDate(millis: Long): String =
+        if (millis <= 0) "" else Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(SHORT_DATE_FORMAT)
+
+    fun storageStats(dir: File): Pair<Long, Long>? = runCatching {
+        val stat = android.os.StatFs(dir.absolutePath)
+        val total = stat.totalBytes
+        val avail = stat.availableBytes
+        (total - avail).coerceAtLeast(0L) to total
+    }.getOrNull()
 
     fun uniqueChild(dir: File, name: String): File {
         var candidate = File(dir, name)

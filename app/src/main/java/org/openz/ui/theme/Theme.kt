@@ -9,31 +9,32 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val Amber = Color(0xFFFF8F00)
-private val AmberDim = Color(0xFF3A2A08)
+private val Lavender = Color(0xFF8C88C8)
+private val LavenderLight = Color(0xFFB5B0EB)
+private val LavenderDim = Color(0xFF33314A)
 
-private val Slate = darkColorScheme(
-    primary = Amber,
-    onPrimary = Color(0xFF141414),
-    primaryContainer = AmberDim,
-    onPrimaryContainer = Amber,
-    secondary = Color(0xFF9CCC65),
-    onSecondary = Color(0xFF141414),
-    background = Color(0xFF121212),
-    onBackground = Color(0xFFEDEDED),
-    surface = Color(0xFF1B1B1B),
-    onSurface = Color(0xFFEDEDED),
-    surfaceVariant = Color(0xFF262626),
-    onSurfaceVariant = Color(0xFFAFAFAF),
-    outline = Color(0xFF3A3A3A),
+private val DarkSlate = darkColorScheme(
+    primary = Lavender,
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = LavenderDim,
+    onPrimaryContainer = LavenderLight,
+    secondary = Color(0xFF9994D6),
+    onSecondary = Color(0xFFFFFFFF),
+    background = Color(0xFF141418),
+    onBackground = Color(0xFFF0F0F4),
+    surface = Color(0xFF252635),
+    onSurface = Color(0xFFF0F0F4),
+    surfaceVariant = Color(0xFF1E1E24),
+    onSurfaceVariant = Color(0xFF9A9AA6),
+    outline = Color(0xFF484858),
     error = Color(0xFFEF5350),
     onError = Color(0xFF1A1A1A)
 )
 
-private val Black = Slate.copy(
+private val Black = DarkSlate.copy(
     background = Color(0xFF000000),
-    surface = Color(0xFF0A0A0A),
-    surfaceVariant = Color(0xFF161616)
+    surface = Color(0xFF12121A),
+    surfaceVariant = Color(0xFF101014)
 )
 
 private val OpenZTypography = Typography(
@@ -48,7 +49,7 @@ private val OpenZTypography = Typography(
 @Composable
 fun OpenZTheme(amoled: Boolean = false, content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = if (amoled) Black else Slate,
+        colorScheme = if (amoled) Black else DarkSlate,
         typography = OpenZTypography,
         content = content
     )

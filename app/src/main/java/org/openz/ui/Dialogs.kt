@@ -1,6 +1,7 @@
 package org.openz.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,10 +17,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -43,9 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -185,88 +196,295 @@ fun CompressDialog(
     defaultName: String,
     defaultLevel: Int,
     onDismiss: () -> Unit,
-    onConfirm: (String, ArchiveFormat, String?, Int) -> Unit
+    onConfirm: (String, ArchiveFormat, String?, Int, Boolean) -> Unit
 ) {
-    var name by remember { mutableStateOf(defaultName) }
+    var name by remember { mutableStateOf(ArchiveFormat.suggestedName(ArchiveFormat.ZIP, defaultName)) }
     var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
     var password by remember { mutableStateOf("") }
-    var level by remember { mutableStateOf(defaultLevel.coerceIn(0, 9).toFloat()) }
-    var formatMenu by remember { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
+    var level by remember { mutableStateOf(defaultLevel.coerceIn(0, 9)) }
+    var deleteSource by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    var formatMenu by remember { mutableStateOf(false) }
+    var levelMenu by remember { mutableStateOf(false) }
+    var encMenu by remember { mutableStateOf(false) }
+
+    val labelColor = Color(0xFF9A9AA6)
+    val textColor = Color(0xFFF0F0F4)
+    val accentLight = Color(0xFFB5B0EB)
+    val activeUnderline = Color(0xFF9994D6)
+    val idleUnderline = Color(0xFF8A8A96)
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create archive") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                DialogField(name, "Archive name", { name = it })
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.88f),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF1E1E24),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(22.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { formatMenu = true }
-                        .padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Format", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(96.dp))
-                    Text(format.label, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text("change", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                    DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
-                        ArchiveFormat.createFormats.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    formatMenu = false
-                                    val base = name.substringBeforeLast('.', name)
-                                    name = ArchiveFormat.suggestedName(option, base)
-                                    format = option
-                                }
+                    Text(
+                        "Create archive",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = textColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // 1. Archive name + ... button
+                Column {
+                    Text("Archive name", fontSize = 12.5.sp, color = labelColor)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            BasicTextField(
+                                value = name,
+                                onValueChange = { name = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = textColor, fontSize = 16.5.sp),
+                                cursorBrush = SolidColor(accentLight),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
                             )
+                            HorizontalDivider(thickness = 2.dp, color = activeUnderline)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(width = 44.dp, height = 36.dp)
+                                .background(Color(0xFF5C5C66), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val base = name.substringBeforeLast('.', name)
+                                    name = ArchiveFormat.suggestedName(format, base)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("...", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
-                Text(
-                    "RAR/RAR5 can be opened and extracted, but not created. 7Z is written without encryption.",
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                if (format.encryptable) {
-                    DialogField(password, "Password (optional)", { password = it }, isPassword = true)
+
+                // 2. 2-column dropdowns: Archive format & Compression level
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { formatMenu = true }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Text("Archive format", fontSize = 12.5.sp, color = labelColor)
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(format.label, fontSize = 16.sp, color = textColor, modifier = Modifier.weight(1f))
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = Color(0xFFB0B0BC))
+                            }
+                        }
+                        DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
+                            ArchiveFormat.createFormats.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    onClick = {
+                                        formatMenu = false
+                                        val base = name.substringBeforeLast('.', name)
+                                        name = ArchiveFormat.suggestedName(option, base)
+                                        format = option
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { levelMenu = true }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Text("Compression level", fontSize = 12.5.sp, color = labelColor)
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    when (level) {
+                                        0 -> "Store (0)"
+                                        in 1..3 -> "Fast ($level)"
+                                        in 4..6 -> "Normal ($level)"
+                                        else -> "Ultra ($level)"
+                                    },
+                                    fontSize = 16.sp,
+                                    color = textColor,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = Color(0xFFB0B0BC))
+                            }
+                        }
+                        DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
+                            listOf(0 to "Store (0)", 1 to "Fast (1)", 3 to "Fast (3)", 5 to "Normal (5)", 6 to "Normal (6)", 9 to "Ultra (9)").forEach { (lvl, lbl) ->
+                                DropdownMenuItem(
+                                    text = { Text(lbl) },
+                                    onClick = {
+                                        levelMenu = false
+                                        level = lvl
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
-                Text(
-                    "Compression level: ${level.roundToInt()}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = level,
-                    onValueChange = { level = it },
-                    valueRange = 0f..9f,
-                    steps = 8
-                )
-                if (format == ArchiveFormat.ZIP && password.isNotEmpty()) {
-                    Text(
-                        "ZIP uses AES-256 encryption (Pro feature).",
-                        fontSize = 10.5.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+
+                // 3. Encryption dropdown
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { encMenu = true }
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Text("Encryption", fontSize = 12.5.sp, color = labelColor)
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (format.encryptable) "AES-256" else "None (not supported)",
+                                fontSize = 16.sp,
+                                color = if (format.encryptable) textColor else labelColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = Color(0xFFB0B0BC))
+                        }
+                    }
+                    DropdownMenu(expanded = encMenu, onDismissRequest = { encMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (format.encryptable) "AES-256" else "None") },
+                            onClick = { encMenu = false }
+                        )
+                    }
+                }
+
+                // 4. Password input
+                if (format.encryptable) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (password.isEmpty()) {
+                                    Text("Password (optional)", color = labelColor, fontSize = 15.5.sp)
+                                }
+                                BasicTextField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    singleLine = true,
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    textStyle = TextStyle(color = textColor, fontSize = 16.sp),
+                                    cursorBrush = SolidColor(accentLight),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = "Toggle password",
+                                tint = accentLight,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clickable { showPassword = !showPassword }
+                            )
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = idleUnderline)
+                    }
+                }
+
+                // 5. Checkbox: Delete source files after compression
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clickable { deleteSource = !deleteSource },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(19.dp)
+                            .border(2.dp, if (deleteSource) accentLight else Color(0xFFC8C8D4), RoundedCornerShape(2.dp))
+                            .background(if (deleteSource) accentLight else Color.Transparent, RoundedCornerShape(2.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (deleteSource) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1E1E24), modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text("Delete source files after compression", fontSize = 14.5.sp, color = textColor)
+                }
+
+                // 6. Footer buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = accentLight, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    TextButton(
+                        onClick = {
+                            onConfirm(
+                                name,
+                                format,
+                                if (format.encryptable) password.ifEmpty { null } else null,
+                                level,
+                                deleteSource
+                            )
+                        },
+                        enabled = name.isNotBlank()
+                    ) {
+                        Text("OK", color = accentLight, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onConfirm(
-                        name,
-                        format,
-                        if (format.encryptable) password.ifEmpty { null } else null,
-                        level.roundToInt()
-                    )
-                },
-                enabled = name.isNotBlank()
-            ) { Text("Create") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        }
+    }
 }
 
 @Composable
