@@ -611,6 +611,10 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { state -> state.copy(selected = state.visibleEntries.map { it.name }.toSet()) }
     }
 
+    fun invertSelection(visibleNames: List<String>) {
+        _ui.update { state -> state.copy(selected = visibleNames.filterNot { it in state.selected }.toSet()) }
+    }
+
     fun clearSelection() {
         _ui.update { it.copy(selected = emptySet()) }
     }

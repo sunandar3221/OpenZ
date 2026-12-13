@@ -108,7 +108,10 @@ data class Strings(
     val filterApk: String,
     val filterArchives: String,
     val filterAudio: String,
-    val filterDocuments: String
+    val filterDocuments: String,
+    val selectAll: String,
+    val invertSelection: String,
+    val deselectAll: String
 )
 
 private val EN = Strings(
@@ -194,7 +197,10 @@ private val EN = Strings(
     filterApk = "APK",
     filterArchives = "Archives",
     filterAudio = "Audio",
-    filterDocuments = "Documents"
+    filterDocuments = "Documents",
+    selectAll = "Select all",
+    invertSelection = "Invert selection",
+    deselectAll = "Deselect all"
 )
 
 private val ID = Strings(
@@ -280,7 +286,10 @@ private val ID = Strings(
     filterApk = "APK",
     filterArchives = "Arsip",
     filterAudio = "Audio",
-    filterDocuments = "Dokumen"
+    filterDocuments = "Dokumen",
+    selectAll = "Pilih semua",
+    invertSelection = "Balikkan pilihan",
+    deselectAll = "Hapus pilihan"
 )
 
 private val JA = Strings(
@@ -366,7 +375,10 @@ private val JA = Strings(
     filterApk = "APK",
     filterArchives = "アーカイブ",
     filterAudio = "オーディオ",
-    filterDocuments = "ドキュメント"
+    filterDocuments = "ドキュメント",
+    selectAll = "すべて選択",
+    invertSelection = "選択を反転",
+    deselectAll = "選択を解除"
 )
 
 private val KO = Strings(
@@ -452,7 +464,10 @@ private val KO = Strings(
     filterApk = "APK",
     filterArchives = "압축 파일",
     filterAudio = "오디오",
-    filterDocuments = "문서"
+    filterDocuments = "문서",
+    selectAll = "모두 선택",
+    invertSelection = "선택 반전",
+    deselectAll = "선택 해제"
 )
 
 private val ES = Strings(
@@ -538,7 +553,10 @@ private val ES = Strings(
     filterApk = "APK",
     filterArchives = "Archivos",
     filterAudio = "Audio",
-    filterDocuments = "Documentos"
+    filterDocuments = "Documentos",
+    selectAll = "Seleccionar todo",
+    invertSelection = "Invertir selección",
+    deselectAll = "Deseleccionar todo"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {
