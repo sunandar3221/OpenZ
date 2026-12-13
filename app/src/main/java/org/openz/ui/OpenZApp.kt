@@ -1985,7 +1985,8 @@ private fun SelectionTopBar(
                         onExtractHere = onExtractHere,
                         onRefresh = onRefresh,
                         onPlugins = onPlugins,
-                        onSettings = onSettings
+                        onSettings = onSettings,
+                        onAbout = onAbout
                     )
                 }
             }
