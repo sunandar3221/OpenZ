@@ -131,8 +131,21 @@ fun SettingsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("Plugins (third party)", fontSize = 15.sp)
+                Text(
+                    "Plugin adalah APK dari developer lain dan berjalan dengan kode mereka sendiri. " +
+                        "OpenZ tidak memverifikasi, mengaudit, atau menjamin plugin apa pun: plugin bisa " +
+                        "membaca berkas yang Anda buka, mengirim data keluar, atau berisi malware. " +
+                        "Memasang dan memakai plugin sepenuhnya tanggung jawab Anda, tanpa pengecualian. " +
+                        "Kelola plugin di menu ⋮ → Plugins.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.1.1", fontSize = 15.sp)
+                Text("OpenZ 1.2.0", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",

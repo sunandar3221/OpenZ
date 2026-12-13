@@ -474,7 +474,12 @@ fun ImageViewerDialog(file: File, name: String, onDismiss: () -> Unit) {
 
 /** Built-in text viewer so a .txt opens without a second APK; editing lives in OpenZ Teks. */
 @Composable
-fun TextViewerDialog(view: TextViewState, onDismiss: () -> Unit, onOpenWith: () -> Unit) {
+fun TextViewerDialog(
+    view: TextViewState,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit,
+    onOpenWith: () -> Unit
+) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -495,6 +500,7 @@ fun TextViewerDialog(view: TextViewState, onDismiss: () -> Unit, onOpenWith: () 
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    TextButton(onClick = onEdit) { Text("Edit") }
                     TextButton(onClick = onOpenWith) { Text("Open with") }
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }

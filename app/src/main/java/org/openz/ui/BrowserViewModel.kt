@@ -1,7 +1,6 @@
 package org.openz.ui
 
 import android.app.Application
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -27,6 +26,8 @@ import org.openz.core.fs.SortBy
 import org.openz.core.model.ArchiveNode
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
+import org.openz.core.plugin.PluginInfo
+import org.openz.core.plugin.PluginManager
 import org.openz.core.priv.ShizukuShell
 import org.openz.data.Settings
 import rikka.shizuku.Shizuku
@@ -87,8 +88,6 @@ data class BrowserUiState(
     val selection: List<FsEntry> get() = entries.filter { it.name in selected }
 }
 
-private const val TEKS_PACKAGE = "org.openz.text"
-private const val TEKS_ACTIVITY = "org.openz.text.MainActivity"
 private const val MAX_TEXT_BYTES = 2 * 1024 * 1024
 
 /** Content shown by the built-in text viewer. */
@@ -122,6 +121,25 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val _textView = MutableStateFlow<TextViewState?>(null)
     val textView = _textView.asStateFlow()
 
+    private val _editor = MutableStateFlow<File?>(null)
+    val editor = _editor.asStateFlow()
+
+    private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
+    val plugins = _plugins.asStateFlow()
+
+    private val pluginCallback = object : PluginManager.Callback {
+        override fun toast(message: String) {
+            this@BrowserViewModel.message(message)
+        }
+
+        override fun openPath(path: String) {
+            viewModelScope.launch { openFromPlugin(path) }
+        }
+
+        override fun cacheDir(): File =
+            File(context.cacheDir, "plugin").apply { mkdirs() }
+    }
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val messages = _messages.asSharedFlow()
 
@@ -132,6 +150,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshPrivilege()
         load()
+        refreshPlugins(bindEnabled = false)
         // The Shizuku binder arrives asynchronously, usually a moment after the activity starts.
         runCatching {
             Shizuku.addBinderReceivedListener {
@@ -397,8 +416,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Opens a text file in the built-in viewer. OpenZ Teks and other editors stay one tap away
-     * through "Open with", so viewing text never depends on a second APK being installed.
+     * Opens a text file in the built-in viewer. The editor and external apps stay one tap away,
+     * so viewing text never depends on another APK being installed.
      */
     fun openText(file: File) {
         withReadable(file) { readable ->
@@ -418,9 +437,36 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         _textView.value = null
     }
 
-    /** "Open with" from the built-in viewer: OpenZ Teks first, then any matching editor. */
+    /** Opens the built-in editor for [file]; the viewer and editor are mutually exclusive. */
+    fun editText(file: File) {
+        _textView.value = null
+        _editor.value = file
+    }
+
+    fun closeEditor() {
+        _editor.value = null
+    }
+
+    /** "Open with" from the built-in viewer: any editor the user has installed. */
     fun openTextExternally(file: File) {
-        withReadable(file) { launchText(it) }
+        withReadable(file) { readable ->
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readable)
+            }.getOrNull()
+            if (uri == null) {
+                message("Cannot share ${readable.name}")
+                return@withReadable
+            }
+            val mime = mimeOf(readable).let { if (it == "*/*") "text/plain" else it }
+            val base = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(base, "Open with")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (startSafely(chooser)) return@withReadable
+            message("No app opens ${readable.name}")
+        }
     }
 
     private fun readText(file: File): TextViewState? {
@@ -447,44 +493,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         return TextViewState(file = file, name = file.name, content = content, truncated = truncated)
     }
 
-    private fun launchText(file: File) {
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        }.getOrNull()
-        if (uri == null) {
-            message("Cannot share ${file.name}")
-            return
-        }
-        val mime = mimeOf(file).let { if (it == "*/*") "text/plain" else it }
-        val base = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        val explicit = Intent(base).setComponent(ComponentName(TEKS_PACKAGE, TEKS_ACTIVITY))
-        if (startSafely(explicit)) return
-        if (startSafely(Intent(base).setPackage(TEKS_PACKAGE))) return
-
-        val chooser = Intent.createChooser(base, "Open with")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (startSafely(chooser)) {
-            if (!isInstalled(TEKS_PACKAGE)) {
-                message("OpenZ Teks is not installed — it ships as text-release.apk in the OpenZ releases")
-            }
-            return
-        }
-        message("No app opens ${file.name}")
-    }
-
     private fun startSafely(intent: Intent): Boolean =
         runCatching {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
-
-    private fun isInstalled(pkg: String): Boolean =
-        runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
 
     fun openExternal(file: File) {
         try {
@@ -796,6 +809,57 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------ plugins
+
+    /** Discovered plugins; enabled ones are bound so their commands can be shown. */
+    fun refreshPlugins(bindEnabled: Boolean = true) {
+        viewModelScope.launch {
+            _plugins.value = withContext(Dispatchers.IO) {
+                PluginManager.load(context, pluginCallback, bindEnabled)
+            }
+        }
+    }
+
+    fun setPluginEnabled(info: PluginInfo, enabled: Boolean) {
+        PluginManager.setEnabled(context, info.packageName, enabled)
+        refreshPlugins()
+    }
+
+    /** Runs [commandId] on the selected entry, or on the current folder. */
+    fun runPlugin(info: PluginInfo, commandId: String) {
+        val target = _ui.value.selection.firstOrNull()?.path ?: _ui.value.dir
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) {
+                PluginManager.run(context, pluginCallback, info, commandId, target)
+            }
+            if (error != null) message(error)
+        }
+    }
+
+    /** A plugin asked OpenZ to open [path]; reuse the normal tap behaviour. */
+    private fun openFromPlugin(path: String) {
+        val file = File(path)
+        if (!file.exists() && !file.isDirectory) {
+            message("Plugin asked for a missing path: $path")
+            return
+        }
+        if (file.isDirectory) {
+            openDir(file.absolutePath)
+            return
+        }
+        click(
+            FsEntry(
+                name = file.name,
+                path = file.absolutePath,
+                isDirectory = false,
+                size = file.length(),
+                modified = file.lastModified(),
+                kind = EntryKind.of(file.name, false),
+                format = ArchiveFormat.detect(file.name)
+            )
+        )
+    }
+
     // ------------------------------------------------------------------ extras
 
     fun storageRoots(): List<File> = FileOps.storageRoots(context, _ui.value.shizukuGranted)
@@ -896,5 +960,10 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val ext = file.extension.lowercase()
         val known = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
         return known ?: "*/*"
+    }
+
+    override fun onCleared() {
+        PluginManager.closeAll(context)
+        super.onCleared()
     }
 }

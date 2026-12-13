@@ -16,4 +16,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "OpenZ"
 include(":app")
-include(":text")

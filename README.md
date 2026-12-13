@@ -25,8 +25,6 @@ Artefak `openz-apks` berisi:
 | --- | --- |
 | `app-debug.apk` | OpenZ debug, langsung bisa di-install |
 | `app-release.apk` | OpenZ release (R8), signed dengan release key jika secrets tersedia |
-| `text-debug.apk` | OpenZ Teks debug, langsung bisa di-install |
-| `text-release.apk` | OpenZ Teks release (R8) |
 
 Build release kini mengaktifkan R8 (`isMinifyEnabled` + `isShrinkResources`).
 Kalau secrets signing tidak diisi, APK release ditandatangani dengan debug key
@@ -92,25 +90,45 @@ Privileged access (opsional, Shizuku):
 - Berkas yang tidak bisa dibuka langsung disalin ke cache dulu, lalu dibuka normal
 - Tanpa Shizuku semuanya tetap jalan untuk storage yang diizinkan Android
 
-## Penampil teks bawaan
+## Teks: penampil dan editor bawaan
 
-- Berkas `.txt`, `.md`, `.json`, `.xml`, dll. langsung tampil di OpenZ, termasuk
-  yang berasal dari dalam arsip — tidak perlu aplikasi kedua
-- Batas tampilan 2 MB, monospace, teks bisa diseleksi
-- Tombol "Open with" meneruskan berkas ke OpenZ Teks (bila terpasang) atau editor lain
+Sejak 1.2.0 penampil dan editor teks menyatu di dalam aplikasi (aplikasi terpisah
+"OpenZ Teks" tidak ada lagi):
 
-## OpenZ Teks
+- Berkas `.txt`, `.md`, `.json`, `.xml`, dll. langsung tampil, termasuk dari dalam arsip
+- Penampil: batas 2 MB, monospace, teks bisa diseleksi
+- Tombol **Edit** membuka editor penuh: find dengan penanda hasil, wrap/unwrap baris,
+  ukuran font, deteksi BOM UTF-8/UTF-16, baca-saja untuk berkas > 2 MB
+- Simpan ke berkas asli atau "Save as…" ke `content://` lewat `ACTION_CREATE_DOCUMENT`
+- Tombol **Open with** tetap meneruskan berkas ke editor pihak ketiga bila diinginkan
 
-Modul `:text`, aplikasi terpisah (paket `org.openz.text`, label "OpenZ Teks"):
+## Plugin (pihak ketiga)
 
-- Buka/sunting teks, deteksi BOM UTF-8/UTF-16, fallback UTF-8
-- Find dengan penanda jumlah hasil, lompat ke hasil berikutnya
-- Wrap/unwrap baris, ukuran font, mode baca-saja untuk berkas > 2 MB
-- Simpan ke `content://` (lewat `ACTION_CREATE_DOCUMENT`) atau ke path file
-- Menerima `ACTION_VIEW` / `ACTION_EDIT` / `ACTION_SEND` untuk `text/*`,
-  `application/json`, `application/xml`, dan sejenisnya
-- OpenZ membuka teks di penampil bawaan; "Open with" meneruskan ke OpenZ Teks,
-  jadi editor ini tetap berguna untuk menyunting dan menyimpan
+OpenZ punya API plugin berbasis APK. Developer lain bisa membuat APK yang mengekspor
+service dengan action `org.openz.plugin.BIND` dan berbicara lewat interface AIDL
+`IPlugin` / `IPluginHost`. API, AIDL, contoh plugin, dan dokumentasinya ada di repo
+terpisah: **[OpenZ-Api](https://github.com/sunandar3221/OpenZ-Api)**.
+
+Cara pakai di OpenZ:
+
+- Pasang APK plugin seperti aplikasi biasa, lalu buka menu **⋮ → Plugins**
+- Setiap plugin **nonaktif secara default**; menyalakan sakelar berarti Anda
+  mengizinkan OpenZ mem-bind dan menjalankan kode plugin tersebut
+- Command plugin dijalankan pada berkas yang sedang dipilih, atau pada folder aktif
+- Plugin bisa memanggil balik OpenZ: `toast`, `openPath`, `openRead`, `cacheDir`
+
+> **Peringatan keamanan — baca sebelum memakai plugin**
+>
+> Plugin adalah kode pihak ketiga dari developer lain, bukan bagian dari OpenZ.
+> OpenZ **tidak** memverifikasi, mengaudit, menandatangani, atau menjamin isi plugin
+> apa pun. Plugin yang aktif dapat membaca berkas yang Anda buka, menyalinnya,
+> mengirim data ke jaringan, atau berisi malware.
+>
+> **Memasang, mengaktifkan, dan memakai plugin sepenuhnya menjadi tanggung jawab
+> pengguna, tanpa pengecualian.** Segala kerusakan, kebocoran data, kehilangan berkas,
+> atau akibat hukum dari plugin ditanggung pengguna. Jika Anda tidak yakin dengan
+> asal-usul sebuah plugin, jangan pasang atau aktifkan.
+
 
 ## Perbedaan yang diketahui
 
@@ -122,6 +140,8 @@ Tidak ada klaim paritas 100%. Yang belum ada di build ini:
 - Root access (superuser) penuh — Shizuku memberi akses level shell, bukan root
 - Menulis balik ke path sistem lewat Shizuku (yang tersedia: daftar, baca, salin ke cache)
 - Edit video di dalam arsip; video diekstrak dulu lalu dibuka pemutar eksternal
+- Plugin belum bisa menggambar UI di dalam OpenZ; kontraknya berupa command yang
+  dipanggil dengan path, lalu plugin memakai `toast`/`openPath`/`openRead`/`cacheDir`
 
 ## Lisensi
 

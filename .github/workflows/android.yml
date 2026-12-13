@@ -60,15 +60,12 @@ jobs:
       - name: Build debug and release APKs
         run: |
           gradle :app:assembleDebug :app:assembleRelease \
-                 :text:assembleDebug :text:assembleRelease \
                  --no-daemon --stacktrace
 
       - name: Collect APKs
         run: |
           mkdir -p artifacts
           find app/build/outputs/apk -name '*.apk' -exec cp {} artifacts/ \;
-          # The :text module already names its outputs text-debug.apk / text-release.apk.
-          find text/build/outputs/apk -name '*.apk' -exec cp {} artifacts/ \;
           ls -l artifacts
 
       - name: Upload APKs
@@ -88,10 +85,12 @@ jobs:
             Build otomatis dari `main` (${{ github.sha }}).
 
             - `app-release.apk` — OpenZ (R8, signed debug key)
-            - `text-release.apk` — OpenZ Teks (R8, signed debug key)
-            - `*-debug.apk` — varian debug
+            - `app-debug.apk` — varian debug
 
             Versi stabil ada di halaman Release bertag `v*`.
+
+            Plugin pihak ketiga tersedia terpisah; OpenZ tidak memverifikasi isinya.
+            Tanggung jawab plugin sepenuhnya pada pengguna.
           prerelease: true
           files: artifacts/*.apk
           overwrite_files: true
@@ -105,12 +104,18 @@ jobs:
           body: |
             OpenZ ${{ github.ref_name }} — GPL-3.0.
 
-            Two apps ship in this release:
+            - `app-release.apk` — OpenZ (R8, debug key)
+            - `app-debug.apk` — debug build
 
-            - `app-*.apk` — OpenZ, the archive manager.
-            - `text-*.apk` — OpenZ Teks, the standalone text viewer/editor.
+            Signed with the CI debug key unless the `OPENZ_KEYSTORE_*` repository
+            secrets are set, so it installs directly. Moving to a release-key build
+            later requires an uninstall first because the signing keys differ.
 
-            Both are signed with the CI debug key unless the `OPENZ_KEYSTORE_*`
-            repository secrets are set, so they install directly. Replacing them
-            later with a release-key build requires an uninstall first because the
-            signing keys differ.
+            ## Plugin pihak ketiga
+
+            OpenZ punya API plugin berbasis APK (lihat repo
+            [OpenZ-Api](https://github.com/sunandar3221/OpenZ-Api)). OpenZ **tidak**
+            memverifikasi, mengaudit, atau menjamin plugin apa pun. Plugin berjalan
+            dengan izin aplikasi pihak ketiga dan dapat membaca berkas yang Anda
+            buka. Memasang dan memakai plugin sepenuhnya tanggung jawab pengguna,
+            termasuk semua kerusakan atau kehilangan data.

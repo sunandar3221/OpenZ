@@ -1,6 +1,5 @@
 package org.openz.text
 
-import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,7 +81,7 @@ private data class OpenDoc(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TextEditorApp(initialUri: Uri?, sharedText: String?) {
+fun TextEditorApp(initialUri: Uri?, sharedText: String?, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -234,14 +233,14 @@ fun TextEditorApp(initialUri: Uri?, sharedText: String?) {
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 navigationIcon = {
-                    IconButton(onClick = { (context as? Activity)?.finish() }) {
+                    IconButton(onClick = { if (dirty) confirmDiscard = true else onClose() }) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 title = {
                     Column {
                         Text(
-                            text = doc?.name ?: "OpenZ Teks",
+                            text = doc?.name ?: "Text",
                             fontSize = 16.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -365,7 +364,7 @@ fun TextEditorApp(initialUri: Uri?, sharedText: String?) {
                         Text("No file open", fontSize = 16.sp)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Open a text file, or use \"Open with OpenZ Teks\" from any app.",
+                            "Open a text file, or pick one from OpenZ.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -408,7 +407,7 @@ fun TextEditorApp(initialUri: Uri?, sharedText: String?) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmDiscard = false
-                    (context as? Activity)?.finish()
+                    onClose()
                 }) { Text("Discard") }
             },
             dismissButton = {

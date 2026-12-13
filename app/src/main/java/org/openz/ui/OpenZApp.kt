@@ -97,6 +97,7 @@ import org.openz.core.fs.FileOps
 import org.openz.core.fs.SortBy
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
+import org.openz.text.TextEditorApp
 import java.io.File
 
 sealed interface AppDialog {
@@ -108,6 +109,7 @@ sealed interface AppDialog {
     data object Extract : AppDialog
     data object Sort : AppDialog
     data object Storages : AppDialog
+    data object Plugins : AppDialog
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -117,6 +119,8 @@ fun OpenZApp(vm: BrowserViewModel) {
     val progress by vm.progress.collectAsStateWithLifecycle()
     val preview by vm.preview.collectAsStateWithLifecycle()
     val textView by vm.textView.collectAsStateWithLifecycle()
+    val editor by vm.editor.collectAsStateWithLifecycle()
+    val pluginList by vm.plugins.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val snackbarHost = remember { SnackbarHostState() }
@@ -173,6 +177,16 @@ fun OpenZApp(vm: BrowserViewModel) {
         }
     }
 
+    editor?.let { file ->
+        BackHandler { vm.closeEditor() }
+        TextEditorApp(
+            initialUri = Uri.fromFile(file),
+            sharedText = null,
+            onClose = vm::closeEditor
+        )
+        return
+    }
+
     if (settingsOpen) {
         SettingsScreen(
             settings = state.settings,
@@ -207,6 +221,10 @@ fun OpenZApp(vm: BrowserViewModel) {
                         onStorages = { dialog = AppDialog.Storages },
                         onExtractHere = { vm.extractHere() },
                         onRefresh = vm::refresh,
+                        onPlugins = {
+                            vm.refreshPlugins()
+                            dialog = AppDialog.Plugins
+                        },
                         onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                         onToggleSearch = {
                             if (searching) vm.setQuery("")
@@ -332,6 +350,7 @@ fun OpenZApp(vm: BrowserViewModel) {
         TextViewerDialog(
             view = view,
             onDismiss = vm::closeText,
+            onEdit = { vm.editText(view.file) },
             onOpenWith = { vm.openTextExternally(view.file) }
         )
     }
@@ -412,6 +431,17 @@ fun OpenZApp(vm: BrowserViewModel) {
                 dialog = null
             }
         )
+        AppDialog.Plugins -> PluginsDialog(
+            plugins = pluginList,
+            target = state.selection.firstOrNull()?.name
+                ?: File(state.dir).name.ifEmpty { "/" },
+            onToggle = { info, enabled -> vm.setPluginEnabled(info, enabled) },
+            onRun = { info, commandId ->
+                vm.runPlugin(info, commandId)
+                dialog = null
+            },
+            onDismiss = { dialog = null }
+        )
     }
 }
 
@@ -458,6 +488,7 @@ private fun BrowserTopBar(
     onStorages: () -> Unit,
     onExtractHere: () -> Unit,
     onRefresh: () -> Unit,
+    onPlugins: () -> Unit,
     onOpenFile: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -533,6 +564,13 @@ private fun BrowserTopBar(
                     onClick = {
                         menu = false
                         onRefresh()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Plugins") },
+                    onClick = {
+                        menu = false
+                        onPlugins()
                     }
                 )
                 DropdownMenuItem(
