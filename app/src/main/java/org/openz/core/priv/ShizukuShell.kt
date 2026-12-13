@@ -14,6 +14,9 @@ import org.openz.core.model.FsEntry
 import org.openz.shell.IShellService
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
@@ -55,11 +58,9 @@ object ShizukuShell {
         }
     }
 
-    /** Binds the user service ahead of the first protected-path listing. */
+    /** No-op beyond installing context; `newProcess` needs no eager bind. */
     fun warmUp(context: Context) {
         install(context)
-        if (System.currentTimeMillis() < retryAfterMs) return
-        service(context)
     }
 
     /** Human-readable reason for the last failure, shown by the Settings diagnostics. */
@@ -71,16 +72,20 @@ object ShizukuShell {
 
     /** Children of [dir] as seen by the shell, or null when unavailable. */
     fun list(context: Context, dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry>? {
-        val api = service(context) ?: return null
-        val raw = runCatching { api.list(dir.absolutePath) }
-            .onFailure { lastError = it.message ?: it.javaClass.simpleName }
-            .getOrNull()
-        if (raw == null) {
-            lastError = "cannot read ${dir.absolutePath}"
+        install(context)
+        val rawEntries = execListRaw(dir.absolutePath)
+            ?: service(context)?.let { api ->
+                runCatching { api.list(dir.absolutePath) }
+                    .onFailure { lastError = it.message ?: it.javaClass.simpleName }
+                    .getOrNull()
+                    ?.let { parseList(it) }
+            }
+        if (rawEntries == null) {
+            if (lastError == null) lastError = "cannot read ${dir.absolutePath}"
             return null
         }
-        val entries = ArrayList<FsEntry>(raw.size)
-        for (entry in parseList(raw)) {
+        val entries = ArrayList<FsEntry>(rawEntries.size)
+        for (entry in rawEntries) {
             if (entry.name.startsWith(".") && !showHidden) continue
             entries += FsEntry(
                 name = entry.name,
@@ -96,6 +101,7 @@ object ShizukuShell {
     }
 
     fun listRaw(path: String): List<ShellEntry>? {
+        execListRaw(path)?.let { return it }
         val raw = runCatching { api()?.list(path) }.getOrNull() ?: return null
         return parseList(raw)
     }
@@ -120,11 +126,14 @@ object ShizukuShell {
 
     /** Stream for a file the app cannot open itself, or null. */
     fun openRead(context: Context, path: String): InputStream? {
+        install(context)
+        execOpenRead(path)?.let { return it }
         val fd = runCatching { service(context)?.openRead(path) }.getOrNull() ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(fd)
     }
 
     fun openRead(path: String): InputStream? {
+        execOpenRead(path)?.let { return it }
         val fd = runCatching { api()?.openRead(path) }.getOrNull() ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(fd)
     }
@@ -150,21 +159,141 @@ object ShizukuShell {
 
     /** Shell-side write stream for [path]; missing parents are created by the shell. */
     fun openWrite(path: String, append: Boolean = false): OutputStream? {
+        execOpenWrite(path, append)?.let { return it }
         val fd = runCatching { api()?.openWrite(path, append) }.getOrNull() ?: return null
         return ParcelFileDescriptor.AutoCloseOutputStream(fd)
     }
 
-    fun createDirectories(path: String): Boolean =
-        runCatching { api()?.makeDirs(path) == true }.getOrDefault(false)
+    fun createDirectories(path: String): Boolean {
+        val proc = exec("mkdir", "-p", "--", path)
+        if (proc != null) return runCatching { proc.waitFor() == 0 }.getOrDefault(false)
+        return runCatching { api()?.makeDirs(path) == true }.getOrDefault(false)
+    }
 
-    fun delete(path: String): Boolean =
-        runCatching { api()?.delete(path) == true }.getOrDefault(false)
+    fun delete(path: String): Boolean {
+        val proc = exec("rm", "-rf", "--", path)
+        if (proc != null) return runCatching { proc.waitFor() == 0 }.getOrDefault(false)
+        return runCatching { api()?.delete(path) == true }.getOrDefault(false)
+    }
 
-    fun rename(from: String, to: String): Boolean =
-        runCatching { api()?.rename(from, to) == true }.getOrDefault(false)
+    fun rename(from: String, to: String): Boolean {
+        val proc = exec("mv", "--", from, to)
+        if (proc != null) return runCatching { proc.waitFor() == 0 }.getOrDefault(false)
+        return runCatching { api()?.rename(from, to) == true }.getOrDefault(false)
+    }
 
-    fun exists(path: String): Boolean =
-        runCatching { api()?.exists(path) == true }.getOrDefault(false)
+    fun exists(path: String): Boolean {
+        val proc = exec("sh", "-c", "[ -e \"\$1\" ]", "--", path)
+        if (proc != null) return runCatching { proc.waitFor() == 0 }.getOrDefault(false)
+        return runCatching { api()?.exists(path) == true }.getOrDefault(false)
+    }
+
+    // ------------------------------------------------------------------ newProcess engine
+
+    private val newProcessMethod by lazy {
+        Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java
+        ).apply { isAccessible = true }
+    }
+
+    private fun exec(vararg cmd: String): Process? {
+        if (!granted()) return null
+        return runCatching {
+            @Suppress("UNCHECKED_CAST")
+            newProcessMethod.invoke(null, arrayOf(*cmd), null, null) as Process
+        }.onFailure {
+            lastError = (it.cause ?: it).message ?: it.javaClass.simpleName
+        }.getOrNull()
+    }
+
+    private fun execListRaw(path: String): List<ShellEntry>? {
+        val script = """
+            dir="${'$'}1"
+            [ -d "${'$'}dir" ] && [ -r "${'$'}dir" ] || exit 1
+            cd -- "${'$'}dir" || exit 1
+            set --
+            for f in .* *; do
+              [ "${'$'}f" = "." ] || [ "${'$'}f" = ".." ] && continue
+              [ -e "${'$'}f" ] || [ -L "${'$'}f" ] || continue
+              set -- "${'$'}@" "${'$'}f"
+            done
+            [ ${'$'}# -eq 0 ] && exit 0
+            stat -L -c '%F	%s	%Y	%n' -- "${'$'}@" 2>/dev/null
+        """.trimIndent()
+        val proc = exec("sh", "-c", script, "--", path) ?: return null
+        val lines = runCatching {
+            proc.inputStream.bufferedReader().use { it.readLines() }
+        }.getOrNull() ?: emptyList()
+        val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
+        if (exitCode != 0 && lines.isEmpty()) return null
+        return parseStatLines(lines)
+    }
+
+    internal fun parseStatLines(lines: List<String>): List<ShellEntry> {
+        val entries = ArrayList<ShellEntry>(lines.size)
+        for (line in lines) {
+            val parts = line.split('\t', limit = 4)
+            if (parts.size < 4) continue
+            val name = parts[3]
+            if (name.isEmpty()) continue
+            val directory = parts[0].equals("directory", ignoreCase = true)
+            entries += ShellEntry(
+                name = name,
+                isDirectory = directory,
+                size = if (directory) 0L else (parts[1].toLongOrNull() ?: 0L),
+                modified = (parts[2].toLongOrNull() ?: 0L) * 1000L
+            )
+        }
+        return entries
+    }
+
+    private fun execOpenRead(path: String): InputStream? {
+        val check = exec("sh", "-c", "[ -r \"\$1\" ] && [ ! -d \"\$1\" ]", "--", path) ?: return null
+        if (runCatching { check.waitFor() == 0 }.getOrDefault(false).not()) return null
+        val proc = exec("cat", "--", path) ?: return null
+        return ProcessInputStream(proc)
+    }
+
+    private fun execOpenWrite(path: String, append: Boolean): OutputStream? {
+        val op = if (append) ">>" else ">"
+        val proc = exec("sh", "-c", "mkdir -p -- \"\$(dirname \"\$1\")\" && exec cat $op \"\$1\"", "--", path)
+            ?: return null
+        return ProcessOutputStream(proc)
+    }
+
+    private class ProcessInputStream(private val process: Process) : FilterInputStream(process.inputStream) {
+        override fun close() {
+            try {
+                super.close()
+            } finally {
+                runCatching { process.waitFor() }
+                runCatching { process.destroy() }
+            }
+        }
+    }
+
+    private class ProcessOutputStream(private val process: Process) : FilterOutputStream(process.outputStream) {
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+        }
+
+        override fun close() {
+            var closeErr: Throwable? = null
+            try {
+                out.flush()
+                out.close()
+            } catch (t: Throwable) {
+                closeErr = t
+            }
+            val code = runCatching { process.waitFor() }.getOrDefault(-1)
+            runCatching { process.destroy() }
+            if (closeErr != null) throw closeErr
+            if (code != 0) throw IOException("Shell write failed (exit $code)")
+        }
+    }
 
     // ------------------------------------------------------------------ binding
 
@@ -189,15 +318,22 @@ object ShizukuShell {
         if (!available()) return "Shizuku is not running"
         val version = runCatching { Shizuku.getVersion() }.getOrDefault(-1)
         if (!granted()) return "Shizuku v$version is running, API permission not granted"
-        val api = service(context)
-            ?: return "Shizuku v$version, permission OK, user service failed (${lastError ?: "unknown"})"
         val dir = File(android.os.Environment.getExternalStorageDirectory(), "Android/data")
-        val count = runCatching { api.list(dir.absolutePath)?.size ?: -1 }.getOrDefault(-1)
+        val directList = execListRaw(dir.absolutePath)
+        val count = if (directList != null) {
+            directList.size
+        } else if (exec("true")?.waitFor() == 0) {
+            -1
+        } else {
+            val api = service(context)
+                ?: return "Shizuku v$version, permission OK, shell failed (${lastError ?: "unknown"})"
+            runCatching { api.list(dir.absolutePath)?.size ?: -1 }.getOrDefault(-1)
+        }
         val write = probeWrite(dir)
         return if (count < 0) {
-            "Shizuku v$version, service OK, shell could not list Android/data"
+            "Shizuku v$version, shell OK, could not list Android/data"
         } else {
-            "Shizuku v$version, service OK, Android/data has $count item(s), write $write"
+            "Shizuku v$version, shell OK, Android/data has $count item(s), write $write"
         }
     }
 
