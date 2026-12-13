@@ -153,9 +153,51 @@ object ArchiveService {
         return zip
     }
 
+    private val encryptedCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun isEncrypted(file: File, format: ArchiveFormat): Boolean {
+        if (!file.isFile || !file.canRead() || file.length() < 4L) return false
+        if (format != ArchiveFormat.ZIP && format != ArchiveFormat.SEVEN_ZIP && format != ArchiveFormat.RAR) return false
+        val key = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+        encryptedCache[key]?.let { return it }
+        if (encryptedCache.size > 2000) encryptedCache.clear()
+        val result = runCatching {
+            when (format) {
+                ArchiveFormat.ZIP -> {
+                    val zip = ZipFile(file)
+                    zip.isEncrypted || zip.fileHeaders.any { it.isEncrypted }
+                }
+                ArchiveFormat.SEVEN_ZIP -> {
+                    try {
+                        SevenZFile(file).use { zf ->
+                            zf.entries.any { e ->
+                                e.contentMethods?.any { it.method == SevenZMethod.AES256SHA256 } == true
+                            }
+                        }
+                    } catch (e: Exception) {
+                        isPasswordError(e)
+                    }
+                }
+                ArchiveFormat.RAR -> {
+                    if (Rar5Archive.isRar5(file)) {
+                        try {
+                            Rar5Archive.list(file).any { it.encrypted }
+                        } catch (e: Exception) {
+                            isPasswordError(e)
+                        }
+                    } else {
+                        Archive(file).use { it.isEncrypted || it.fileHeaders?.any { h -> h.isEncrypted } == true }
+                    }
+                }
+                else -> false
+            }
+        }.getOrDefault(false)
+        encryptedCache[key] = result
+        return result
+    }
+
     private fun openZip(file: File, password: String?): List<ArchiveNode> {
         val zip = zipFile(file, password)
-        if (zip.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
         val headers: List<FileHeader> = try {
             zip.fileHeaders
         } catch (e: Exception) {
@@ -874,9 +916,11 @@ object ArchiveService {
             WriteAccess.mkdirs(dest)
             return true
         }
+        if (header.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
         try {
             zip.getInputStream(header).use { copyStream(it, dest) }
         } catch (e: Exception) {
+            dest.delete()
             throw mapZipError(e, password)
         }
         return true
@@ -891,9 +935,11 @@ object ArchiveService {
                 WriteAccess.mkdirs(dest)
                 return true
             }
+            if (header.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
             try {
                 WriteAccess.open(dest).use { archive.extractFile(header, it) }
             } catch (e: Exception) {
+                dest.delete()
                 if (isPasswordError(e)) {
                     throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                 }
@@ -924,6 +970,7 @@ object ArchiveService {
                             }
                         }
                     } catch (e: Exception) {
+                        dest.delete()
                         if (isPasswordError(e)) {
                             throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                         }

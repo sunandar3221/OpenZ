@@ -810,6 +810,7 @@ fun StoragesDialog(roots: List<File>, onDismiss: () -> Unit, onSelect: (File) ->
 fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String, Boolean) -> Unit) {
     val s = LocalStrings.current
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var save by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -819,8 +820,47 @@ fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String, B
         text = {
             Column {
                 Text(purpose, fontSize = 12.sp, color = Color(0xFF9A9AA6))
-                DialogField(password, "Password", { password = it }, isPassword = true)
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = s.showPassword,
+                                tint = Color(0xFFB5B0EB)
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                )
                 Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showPassword = !showPassword }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .border(2.dp, if (showPassword) Color(0xFFB5B0EB) else Color(0xFFC8C8D4), RoundedCornerShape(2.dp))
+                            .background(if (showPassword) Color(0xFFB5B0EB) else Color.Transparent, RoundedCornerShape(2.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (showPassword) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1E1E24), modifier = Modifier.size(13.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(s.showPassword, fontSize = 13.5.sp, color = Color(0xFFF0F0F4))
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

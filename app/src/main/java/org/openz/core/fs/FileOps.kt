@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import org.openz.core.archive.ArchiveFormat
+import org.openz.core.archive.ArchiveService
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
 import java.io.File
@@ -119,6 +120,7 @@ object FileOps {
             val hidden = f.name.startsWith(".")
             if (hidden && !showHidden) continue
             val directory = f.isDirectory
+            val format = if (directory) null else ArchiveFormat.detect(f.name)
             entries += FsEntry(
                 name = f.name,
                 path = f.absolutePath,
@@ -127,7 +129,8 @@ object FileOps {
                 modified = f.lastModified(),
                 kind = EntryKind.of(f.name, directory),
                 childCount = if (directory) (f.list()?.size ?: -1) else -1,
-                format = if (directory) null else ArchiveFormat.detect(f.name)
+                format = format,
+                encrypted = if (format != null) ArchiveService.isEncrypted(f, format) else false
             )
         }
         return order(entries, sortBy, ascending)

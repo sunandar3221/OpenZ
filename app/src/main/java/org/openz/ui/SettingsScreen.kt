@@ -13,6 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -36,6 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.openz.data.Settings
@@ -225,16 +229,34 @@ fun SettingsScreen(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                var showPwListDialog by remember { mutableStateOf(false) }
                 Row {
                     TextButton(onClick = { addPwDialog = true }) { Text(s.addPassword) }
                     if (settings.savedPasswords.isNotEmpty()) {
+                        TextButton(onClick = { showPwListDialog = true }) { Text(s.showPassword) }
                         TextButton(onClick = onClearPasswords) { Text(s.clearAll) }
                     }
+                }
+                if (showPwListDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showPwListDialog = false },
+                        title = { Text(s.savedPasswordsTitle) },
+                        text = {
+                            Column {
+                                settings.savedPasswords.forEachIndexed { idx, pw ->
+                                    Text("${idx + 1}. $pw", fontSize = 14.sp, modifier = Modifier.padding(vertical = 2.dp))
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showPwListDialog = false }) { Text(s.ok) }
+                        }
+                    )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.7.1", fontSize = 15.sp)
+                Text("OpenZ 1.7.2", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",
@@ -252,6 +274,7 @@ fun SettingsScreen(
     }
     if (addPwDialog) {
         var pw by remember { mutableStateOf("") }
+        var showPw by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { addPwDialog = false },
             title = { Text(s.addPassword) },
@@ -260,7 +283,16 @@ fun SettingsScreen(
                     value = pw,
                     onValueChange = { pw = it },
                     singleLine = true,
-                    label = { Text("Password") }
+                    label = { Text("Password") },
+                    visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPw = !showPw }) {
+                            Icon(
+                                imageVector = if (showPw) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = s.showPassword
+                            )
+                        }
+                    }
                 )
             },
             confirmButton = {

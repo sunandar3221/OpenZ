@@ -146,6 +146,7 @@ data class Strings(
     val savedPasswordsTitle: String,
     val savedPasswordsSub: (Int) -> String,
     val savePassword: String,
+    val showPassword: String,
     val addPassword: String,
     val clearAll: String,
     val addFileToArchive: String
@@ -272,6 +273,7 @@ private val EN = Strings(
     savedPasswordsTitle = "Saved passwords",
     savedPasswordsSub = { "$it password(s) stored for auto-unlock" },
     savePassword = "Save password",
+    showPassword = "Show password",
     addPassword = "Add password",
     clearAll = "Clear all",
     addFileToArchive = "Add file to archive"
@@ -398,6 +400,7 @@ private val ID = Strings(
     savedPasswordsTitle = "Kata sandi tersimpan",
     savedPasswordsSub = { "$it kata sandi tersimpan untuk buka otomatis" },
     savePassword = "Simpan kata sandi",
+    showPassword = "Tampilkan kata sandi",
     addPassword = "Tambah kata sandi",
     clearAll = "Hapus semua",
     addFileToArchive = "Tambah berkas ke arsip"
@@ -524,6 +527,7 @@ private val JA = Strings(
     savedPasswordsTitle = "保存済みパスワード",
     savedPasswordsSub = { "$it 件のパスワードを保存中（自動解除用）" },
     savePassword = "パスワードを保存",
+    showPassword = "パスワードを表示",
     addPassword = "パスワードを追加",
     clearAll = "すべて削除",
     addFileToArchive = "アーカイブにファイルを追加"
@@ -650,6 +654,7 @@ private val KO = Strings(
     savedPasswordsTitle = "저장된 비밀번호",
     savedPasswordsSub = { "자동 잠금 해제용 비밀번호 ${it}개 저장됨" },
     savePassword = "비밀번호 저장",
+    showPassword = "비밀번호 표시",
     addPassword = "비밀번호 추가",
     clearAll = "모두 지우기",
     addFileToArchive = "압축 파일에 파일 추가"
@@ -776,6 +781,7 @@ private val ES = Strings(
     savedPasswordsTitle = "Contraseñas guardadas",
     savedPasswordsSub = { "$it contraseña(s) guardada(s) para desbloqueo automático" },
     savePassword = "Guardar contraseña",
+    showPassword = "Mostrar contraseña",
     addPassword = "Añadir contraseña",
     clearAll = "Borrar todo",
     addFileToArchive = "Añadir archivo al archivo"

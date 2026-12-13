@@ -185,4 +185,41 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun encryptedZipDetectionAndEntryExtractionFlow() {
+        val root = Files.createTempDirectory("openz-zip-entry-pw").toFile()
+        try {
+            val src = File(root, "secret.txt").apply { writeText("top-secret") }
+            val plainZip = File(root, "plain.zip")
+            val lockedZip = File(root, "locked.zip")
+            ArchiveService.create(listOf(src), plainZip, ArchiveFormat.ZIP, null, 5, { _, _, _ -> }, AtomicBoolean(false))
+            ArchiveService.create(listOf(src), lockedZip, ArchiveFormat.ZIP, "pass", 5, { _, _, _ -> }, AtomicBoolean(false))
+
+            assertFalse(ArchiveService.isEncrypted(plainZip, ArchiveFormat.ZIP))
+            assertTrue(ArchiveService.isEncrypted(lockedZip, ArchiveFormat.ZIP))
+
+            val nodes = ArchiveService.open(lockedZip, ArchiveFormat.ZIP, null, { _, _, _ -> }, AtomicBoolean(false))
+            assertEquals(1, nodes.size)
+            assertTrue(nodes.first().encrypted)
+
+            val dest = File(root, "extracted.txt")
+            val missingPw = runCatching {
+                ArchiveService.extractEntry(lockedZip, ArchiveFormat.ZIP, null, "secret.txt", dest)
+            }.exceptionOrNull()
+            assertTrue(missingPw is PasswordRequiredException)
+            assertFalse(dest.exists())
+
+            val wrongPw = runCatching {
+                ArchiveService.extractEntry(lockedZip, ArchiveFormat.ZIP, "wrong", "secret.txt", dest)
+            }.exceptionOrNull()
+            assertTrue(wrongPw is WrongPasswordException)
+            assertFalse(dest.exists())
+
+            assertTrue(ArchiveService.extractEntry(lockedZip, ArchiveFormat.ZIP, "pass", "secret.txt", dest))
+            assertEquals("top-secret", dest.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

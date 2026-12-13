@@ -457,7 +457,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     ArchiveService.open(file, format, password, { d, c, t -> task.report(d, c, t) }, task.cancelled)
                 }
-            } catch (e: PasswordRequiredException) {
+            } catch (e: Exception) {
+                if (e !is PasswordRequiredException && e !is WrongPasswordException) throw e
                 var unlocked: List<org.openz.core.model.ArchiveNode>? = null
                 if (password == null) {
                     for (savedPw in _ui.value.settings.savedPasswords) {
@@ -475,7 +476,12 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (unlocked == null) {
                     pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
-                    _ui.update { it.copy(passwordPrompt = "Password for $displayName") }
+                    val prompt = if (e is WrongPasswordException) {
+                        "Wrong password — try again for $displayName"
+                    } else {
+                        "Password for $displayName"
+                    }
+                    _ui.update { it.copy(passwordPrompt = prompt) }
                     return@startTask
                 }
                 unlocked
@@ -507,43 +513,88 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         _preview.value = null
     }
 
-    private fun previewArchiveEntry(archive: ArchiveState, entry: FsEntry) {
-        val target = File(cacheDir("preview", archive.name), entry.name)
-        startTask("Opening ${entry.name}", indeterminate = true) { _ ->
-            val ok = withContext(Dispatchers.IO) {
+    private fun extractArchiveEntryWithPassword(
+        archive: ArchiveState,
+        entry: FsEntry,
+        cacheKind: String,
+        taskLabel: String,
+        explicitPassword: String? = null,
+        onReady: (File, ArchiveState) -> Unit
+    ) {
+        val target = File(cacheDir(cacheKind, archive.name), entry.name)
+        startTask("$taskLabel ${entry.name}", indeterminate = true) { _ ->
+            var usedPassword = explicitPassword ?: archive.password
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    ArchiveService.extractEntry(archive.file, archive.format, archive.password, entry.path, target)
-                }.getOrDefault(false)
+                    ArchiveService.extractEntry(archive.file, archive.format, usedPassword, entry.path, target)
+                }
             }
-            if (ok && target.exists()) _preview.value = target else message("Cannot extract ${entry.name}")
-        }
-    }
-
-    private fun openArchiveEntryAsText(archive: ArchiveState, entry: FsEntry) {
-        val target = File(cacheDir("opened", archive.name), entry.name)
-        startTask("Opening ${entry.name}", indeterminate = true) { _ ->
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    ArchiveService.extractEntry(archive.file, archive.format, archive.password, entry.path, target)
-                }.getOrDefault(false)
+            val err = result.exceptionOrNull()
+            if (err is PasswordRequiredException || err is WrongPasswordException) {
+                var unlocked = false
+                if (explicitPassword == null && archive.password == null) {
+                    for (savedPw in _ui.value.settings.savedPasswords) {
+                        val attempt = withContext(Dispatchers.IO) {
+                            runCatching {
+                                ArchiveService.extractEntry(archive.file, archive.format, savedPw, entry.path, target)
+                            }.getOrDefault(false)
+                        }
+                        if (attempt && target.exists()) {
+                            unlocked = true
+                            usedPassword = savedPw
+                            break
+                        }
+                    }
+                }
+                if (!unlocked) {
+                    pendingPasswordAction = { pw ->
+                        extractArchiveEntryWithPassword(archive, entry, cacheKind, taskLabel, pw, onReady)
+                    }
+                    val prompt = if (err is WrongPasswordException) {
+                        "Wrong password — try again for ${entry.name}"
+                    } else {
+                        "Password for ${entry.name}"
+                    }
+                    _ui.update { it.copy(passwordPrompt = prompt) }
+                    return@startTask
+                }
+            } else if (err != null) {
+                message(err.message ?: "Cannot extract ${entry.name}")
+                return@startTask
             }
+            val ok = result.getOrDefault(false) || target.exists()
             if (ok && target.exists()) {
-                openText(target, if (archive.format == ArchiveFormat.ZIP) archive to entry.path else null)
+                val updatedArchive = if (usedPassword != null && usedPassword != archive.password) {
+                    val next = archive.copy(password = usedPassword)
+                    _ui.update { state ->
+                        if (state.archive?.file == archive.file) state.copy(archive = next) else state
+                    }
+                    next
+                } else {
+                    archive
+                }
+                onReady(target, updatedArchive)
             } else {
                 message("Cannot extract ${entry.name}")
             }
         }
     }
 
+    private fun previewArchiveEntry(archive: ArchiveState, entry: FsEntry) {
+        extractArchiveEntryWithPassword(archive, entry, "preview", "Opening") { target, _ ->
+            _preview.value = target
+        }
+    }
+
+    private fun openArchiveEntryAsText(archive: ArchiveState, entry: FsEntry) {
+        extractArchiveEntryWithPassword(archive, entry, "opened", "Opening") { target, updatedArchive ->
+            openText(target, if (updatedArchive.format == ArchiveFormat.ZIP) updatedArchive to entry.path else null)
+        }
+    }
+
     private fun openArchiveEntry(archive: ArchiveState, entry: FsEntry) {
-        val target = File(cacheDir("opened", archive.name), entry.name)
-        startTask("Extracting ${entry.name}", indeterminate = true) { _ ->
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    ArchiveService.extractEntry(archive.file, archive.format, archive.password, entry.path, target)
-                }.getOrDefault(false)
-            }
-            if (ok && target.exists()) openExternal(target) else message("Cannot extract ${entry.name}")
+        extractArchiveEntryWithPassword(archive, entry, "opened", "Extracting") { target, _ ->
+            openExternal(target)
         }
     }
 
