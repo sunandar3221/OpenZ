@@ -25,4 +25,18 @@ class ShizukuShellParseTest {
         assertEquals(12345L, parsed[1].size)
         assertEquals(1700000123000L, parsed[1].modified)
     }
+
+    @Test
+    fun parsesFiveFieldStatLinesWithChildCount() {
+        val lines = listOf(
+            "directory\t4096\t1700000000\t12\tDownload",
+            "directory\t4096\t1700000050\t0\tEmptyDir",
+            "regular file\t512\t1700000100\t-1\treadme.txt"
+        )
+        val parsed = ShizukuShell.parseStatLines(lines)
+        assertEquals(3, parsed.size)
+        assertEquals(12, parsed[0].childCount)
+        assertEquals(0, parsed[1].childCount)
+        assertEquals(-1, parsed[2].childCount)
+    }
 }

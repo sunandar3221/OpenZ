@@ -68,7 +68,13 @@ object ShizukuShell {
     var lastError: String? = null
         private set
 
-    data class ShellEntry(val name: String, val isDirectory: Boolean, val size: Long, val modified: Long)
+    data class ShellEntry(
+        val name: String,
+        val isDirectory: Boolean,
+        val size: Long,
+        val modified: Long,
+        val childCount: Int = -1
+    )
 
     /** Children of [dir] as seen by the shell, or null when unavailable. */
     fun list(context: Context, dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry>? {
@@ -94,6 +100,11 @@ object ShizukuShell {
                 size = if (entry.isDirectory) 0L else entry.size,
                 modified = entry.modified,
                 kind = EntryKind.of(entry.name, entry.isDirectory),
+                childCount = if (entry.isDirectory) {
+                    if (entry.childCount >= 0) entry.childCount else (File(dir, entry.name).list()?.size ?: -1)
+                } else {
+                    -1
+                },
                 format = if (entry.isDirectory) null else ArchiveFormat.detect(entry.name)
             )
         }
@@ -214,14 +225,22 @@ object ShizukuShell {
             dir="${'$'}1"
             [ -d "${'$'}dir" ] && [ -r "${'$'}dir" ] || exit 1
             cd -- "${'$'}dir" || exit 1
-            set --
             for f in .* *; do
               [ "${'$'}f" = "." ] || [ "${'$'}f" = ".." ] && continue
               [ -e "${'$'}f" ] || [ -L "${'$'}f" ] || continue
-              set -- "${'$'}@" "${'$'}f"
+              meta=$(stat -L -c '%F	%s	%Y' -- "${'$'}f" 2>/dev/null) || continue
+              cnt=-1
+              if [ -d "${'$'}f" ]; then
+                cnt=0
+                for c in "${'$'}f"/.* "${'$'}f"/*; do
+                  b="${'$'}{c##*/}"
+                  [ "${'$'}b" = "." ] || [ "${'$'}b" = ".." ] && continue
+                  [ -e "${'$'}c" ] || [ -L "${'$'}c" ] || continue
+                  cnt=$((cnt + 1))
+                done
+              fi
+              printf '%s\t%s\t%s\n' "${'$'}meta" "${'$'}cnt" "${'$'}f"
             done
-            [ ${'$'}# -eq 0 ] && exit 0
-            stat -L -c '%F	%s	%Y	%n' -- "${'$'}@" 2>/dev/null
         """.trimIndent()
         val proc = exec("sh", "-c", script, "--", path) ?: return null
         val lines = runCatching {
@@ -235,16 +254,19 @@ object ShizukuShell {
     internal fun parseStatLines(lines: List<String>): List<ShellEntry> {
         val entries = ArrayList<ShellEntry>(lines.size)
         for (line in lines) {
-            val parts = line.split('\t', limit = 4)
+            val parts = line.split('\t', limit = 5)
             if (parts.size < 4) continue
-            val name = parts[3]
+            val hasCount = parts.size >= 5 && parts[3].toIntOrNull() != null
+            val name = if (hasCount) parts[4] else line.split('\t', limit = 4)[3]
             if (name.isEmpty()) continue
             val directory = parts[0].equals("directory", ignoreCase = true)
+            val count = if (hasCount && directory) (parts[3].toIntOrNull() ?: -1) else -1
             entries += ShellEntry(
                 name = name,
                 isDirectory = directory,
                 size = if (directory) 0L else (parts[1].toLongOrNull() ?: 0L),
-                modified = (parts[2].toLongOrNull() ?: 0L) * 1000L
+                modified = (parts[2].toLongOrNull() ?: 0L) * 1000L,
+                childCount = count
             )
         }
         return entries

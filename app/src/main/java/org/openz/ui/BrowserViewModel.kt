@@ -289,15 +289,18 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
      * normal listing.
      */
     private fun listDir(dir: File, settings: Settings, privileged: Boolean): List<FsEntry>? {
-        // The shell sees protected trees; the app process does not, and can even hand back
-        // entries it cannot stat, so a successful shell listing wins.
+        if (privileged && (isProtected(dir) || dir.absolutePath.startsWith("/data"))) {
+            ShizukuShell.list(context, dir, settings.showHidden, settings.sortBy, settings.ascending)
+                ?.let { return it }
+        }
+        runCatching {
+            FileOps.list(dir, settings.showHidden, settings.sortBy, settings.ascending)
+        }.getOrNull()?.let { return it }
         if (privileged) {
             ShizukuShell.list(context, dir, settings.showHidden, settings.sortBy, settings.ascending)
                 ?.let { return it }
         }
-        return runCatching {
-            FileOps.list(dir, settings.showHidden, settings.sortBy, settings.ascending)
-        }.getOrNull()
+        return null
     }
 
     fun openDir(path: String) {

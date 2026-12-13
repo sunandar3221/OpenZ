@@ -2392,6 +2392,7 @@ private fun EntryRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val s = LocalStrings.current
     val background = if (selected) Color(0xFF58578A) else Color.Transparent
     val metaColor = if (selected) Color(0xFFD2D2E6) else Color(0xFF9A9AA6)
     Row(
@@ -2425,7 +2426,7 @@ private fun EntryRow(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = leftMeta(entry, inArchive),
+                        text = leftMeta(entry, inArchive, s),
                         fontSize = 12.sp,
                         color = metaColor,
                         maxLines = 1
@@ -2489,12 +2490,12 @@ private fun EntryGridItem(
     }
 }
 
-private fun leftMeta(entry: FsEntry, inArchive: Boolean): String {
+private fun leftMeta(entry: FsEntry, inArchive: Boolean, s: org.openz.ui.i18n.Strings): String {
     if (entry.isDirectory) {
         return when {
-            entry.childCount == 0 -> "Empty"
-            entry.childCount > 0 -> "${entry.childCount} items"
-            else -> "Folder"
+            entry.childCount == 0 -> s.empty
+            entry.childCount > 0 -> s.items(entry.childCount)
+            else -> s.folder
         }
     }
     val size = if (entry.size >= 0) FileOps.humanSize(entry.size) else ""
