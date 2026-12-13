@@ -211,12 +211,19 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun openArchive(entry: FsEntry) {
         val format = entry.format ?: return
         val source = entry.toFile()
-        val readable = if (source.canRead()) source else ShizukuShell.localCopy(context, source)
-        if (readable == null) {
-            message("Cannot read ${entry.name} — grant Shizuku access")
+        if (source.canRead()) {
+            openArchiveInternal(entry.name, source, format, null, source.parentFile)
             return
         }
-        openArchiveInternal(entry.name, readable, format, null, source.parentFile)
+        // A privileged path: copy it out of the shell process before any engine touches it.
+        viewModelScope.launch {
+            val readable = withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, source) }
+            if (readable == null) {
+                message("Cannot read ${entry.name} — grant Shizuku access")
+            } else {
+                openArchiveInternal(entry.name, readable, format, null, source.parentFile)
+            }
+        }
     }
 
     private fun openArchiveInternal(
