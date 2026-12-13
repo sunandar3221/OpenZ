@@ -425,7 +425,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 val view = withContext(Dispatchers.IO) { readText(readable) }
                 if (view == null) {
                     message("${readable.name} is not a text file")
-                    launchText(readable)
+                    openTextExternally(readable)
                 } else {
                     _textView.value = view
                 }
