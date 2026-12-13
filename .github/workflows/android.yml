@@ -1,0 +1,88 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Import release signing key (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OPENZ_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.OPENZ_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OPENZ_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OPENZ_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/openz-release.jks"
+            {
+              echo "OPENZ_KEYSTORE_PATH=$RUNNER_TEMP/openz-release.jks"
+              echo "OPENZ_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "OPENZ_KEY_ALIAS=$KEY_ALIAS"
+              echo "OPENZ_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "OPENZ_SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "OPENZ_SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build debug and release APKs
+        run: gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p artifacts
+          find app/build/outputs/apk -name '*.apk' -exec cp {} artifacts/ \;
+          ls -l artifacts
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: openz-apks
+          path: artifacts/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.apk
+          generate_release_notes: true
+          body: |
+            OpenZ ${{ github.ref_name }} — GPL-3.0.
+
+            `app-debug.apk` is installable as-is. `app-release-unsigned.apk` must be
+            signed (for example `apksigner sign --ks my.jks app-release-unsigned.apk`)
+            before it can be installed. Set the `OPENZ_KEYSTORE_*` repository secrets
+            to have CI produce a properly signed `app-release.apk`.

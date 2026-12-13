@@ -1,0 +1,601 @@
+package org.openz.core.archive
+
+import net.lingala.zip4j.model.FileHeader
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.AesKeyStrength
+import net.lingala.zip4j.model.enums.CompressionLevel
+import net.lingala.zip4j.model.enums.CompressionMethod
+import net.lingala.zip4j.model.enums.EncryptionMethod
+import net.lingala.zip4j.ZipFile
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
+import com.github.junrar.Archive
+import org.openz.core.fs.FileOps
+import org.openz.core.fs.Reporter
+import org.openz.core.model.ArchiveNode
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+class PasswordRequiredException : Exception("Password required")
+class WrongPasswordException : Exception("Wrong password")
+class UnsupportedFormatException(format: ArchiveFormat) :
+    Exception("${format.label} creation is not supported by OpenZ yet")
+
+/**
+ * Archive read/write engine.
+ *
+ * All entry paths are validated before they touch the file system, so a crafted
+ * archive cannot write outside the chosen destination (zip-slip).
+ */
+object ArchiveService {
+
+    fun open(
+        file: File,
+        format: ArchiveFormat,
+        password: String?,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<ArchiveNode> = when (format) {
+        ArchiveFormat.ZIP -> openZip(file, password)
+        ArchiveFormat.RAR -> openRar(file, password)
+        ArchiveFormat.SEVEN_ZIP -> openSevenZip(file, password, report, cancelled)
+        else -> openTarFamily(file, format, report, cancelled)
+    }
+
+    fun extract(
+        file: File,
+        format: ArchiveFormat,
+        password: String?,
+        destDir: File,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<String> {
+        destDir.mkdirs()
+        return when (format) {
+            ArchiveFormat.ZIP -> extractZip(file, password, destDir, report, cancelled)
+            ArchiveFormat.RAR -> extractRar(file, password, destDir, report, cancelled)
+            ArchiveFormat.SEVEN_ZIP -> extractSevenZip(file, password, destDir, report, cancelled)
+            else -> extractTarFamily(file, format, destDir, report, cancelled)
+        }
+    }
+
+    fun create(
+        sources: List<File>,
+        dest: File,
+        format: ArchiveFormat,
+        password: String?,
+        level: Int,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ) {
+        if (sources.isEmpty()) error("Nothing to compress")
+        when (format) {
+            ArchiveFormat.ZIP -> createZip(sources, dest, password, level, report, cancelled)
+            ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
+                createTar(sources, dest, format, report, cancelled)
+            ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
+                createSingleStream(sources, dest, format, report, cancelled)
+            else -> throw UnsupportedFormatException(format)
+        }
+    }
+
+    // ---------------------------------------------------------------- ZIP family
+
+    private fun zipFile(file: File, password: String?): ZipFile {
+        val zip = ZipFile(file)
+        if (!password.isNullOrEmpty()) zip.setPassword(password.toCharArray())
+        return zip
+    }
+
+    private fun openZip(file: File, password: String?): List<ArchiveNode> {
+        val zip = zipFile(file, password)
+        if (zip.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
+        val headers: List<FileHeader> = try {
+            zip.fileHeaders
+        } catch (e: Exception) {
+            throw mapZipError(e, password)
+        }
+        return headers.map { h ->
+            ArchiveNode(
+                name = h.fileName.trimEnd('/').substringAfterLast('/'),
+                fullName = h.fileName,
+                isDirectory = h.isDirectory,
+                size = h.uncompressedSize,
+                packedSize = h.compressedSize,
+                encrypted = h.isEncrypted,
+                modified = h.lastModifiedTime
+            )
+        }
+    }
+
+    private fun extractZip(
+        file: File,
+        password: String?,
+        destDir: File,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<String> {
+        val zip = zipFile(file, password)
+        val headers = try {
+            zip.fileHeaders
+        } catch (e: Exception) {
+            throw mapZipError(e, password)
+        }
+        val errors = ArrayList<String>()
+        var done = 0
+        for (h in headers) {
+            if (cancelled.get()) break
+            done++
+            report(h.fileName, done, headers.size)
+            val target = try {
+                safeResolve(destDir, h.fileName)
+            } catch (e: Exception) {
+                errors += "${h.fileName}: ${e.message}"
+                continue
+            }
+            try {
+                if (h.isDirectory) {
+                    target.mkdirs()
+                } else {
+                    target.parentFile?.mkdirs()
+                    zip.getInputStream(h).use { input ->
+                        BufferedOutputStream(target.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+                            input.copyTo(out, FileOps.DEFAULT_BUFFER)
+                        }
+                    }
+                    if (h.lastModifiedTime > 0) target.setLastModified(h.lastModifiedTime)
+                }
+            } catch (e: Exception) {
+                if (isWrongPassword(e)) throw WrongPasswordException()
+                errors += "${h.fileName}: ${e.message}"
+            }
+        }
+        return errors
+    }
+
+    private fun createZip(
+        sources: List<File>,
+        dest: File,
+        password: String?,
+        level: Int,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ) {
+        val zip = ZipFile(dest)
+        zip.setCharset(Charsets.UTF_8)
+        val params = ZipParameters().apply {
+            compressionMethod = if (level <= 0) CompressionMethod.STORE else CompressionMethod.DEFLATE
+            compressionLevel = when {
+                level <= 0 -> CompressionLevel.NO_COMPRESSION
+                level <= 3 -> CompressionLevel.FASTEST
+                level <= 6 -> CompressionLevel.NORMAL
+                level <= 8 -> CompressionLevel.HIGHER
+                else -> CompressionLevel.MAXIMUM
+            }
+            if (!password.isNullOrEmpty()) {
+                isEncryptFiles = true
+                encryptionMethod = EncryptionMethod.AES
+                aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+            }
+        }
+        val total = sources.size
+        var done = 0
+        for (src in sources) {
+            if (cancelled.get()) break
+            report(src.name, done, total)
+            if (src.isDirectory) zip.addFolder(src, params) else zip.addFiles(listOf(src), params)
+            done++
+        }
+    }
+
+    private fun mapZipError(e: Exception, password: String?): Exception = when {
+        isWrongPassword(e) && password.isNullOrEmpty() -> PasswordRequiredException()
+        isWrongPassword(e) -> WrongPasswordException()
+        else -> e
+    }
+
+    private fun isWrongPassword(e: Exception): Boolean {
+        val text = (e.message ?: "").lowercase()
+        return text.contains("password") || text.contains("encrypt")
+    }
+
+    // ---------------------------------------------------------------- 7-Zip
+
+    private fun openSevenZip(
+        file: File,
+        password: String?,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<ArchiveNode> {
+        val out = ArrayList<ArchiveNode>()
+        sevenZip(file, password).use { zf ->
+            var entry = zf.nextEntry
+            var index = 0
+            while (entry != null) {
+                if (cancelled.get()) break
+                index++
+                report(entry.name, index, index)
+                out += ArchiveNode(
+                    name = entry.name.trimEnd('/').substringAfterLast('/'),
+                    fullName = entry.name,
+                    isDirectory = entry.isDirectory,
+                    size = entry.size,
+                    packedSize = -1L,
+                    encrypted = false,
+                    modified = entry.lastModifiedDate?.time ?: 0L
+                )
+                entry = zf.nextEntry
+            }
+        }
+        return out
+    }
+
+    private fun extractSevenZip(
+        file: File,
+        password: String?,
+        destDir: File,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<String> {
+        val errors = ArrayList<String>()
+        sevenZip(file, password).use { zf ->
+            var entry = zf.nextEntry
+            var done = 0
+            val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+            while (entry != null) {
+                if (cancelled.get()) break
+                done++
+                report(entry.name, done, done)
+                val target = try {
+                    safeResolve(destDir, entry.name)
+                } catch (e: Exception) {
+                    errors += "${entry.name}: ${e.message}"
+                    entry = zf.nextEntry
+                    continue
+                }
+                if (entry.isDirectory) {
+                    target.mkdirs()
+                } else {
+                    try {
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { out ->
+                            while (true) {
+                                val read = zf.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                        if (entry.lastModifiedDate != null) {
+                            target.setLastModified(entry.lastModifiedDate.time)
+                        }
+                    } catch (e: Exception) {
+                        if (isWrongPassword(e)) throw WrongPasswordException()
+                        errors += "${entry.name}: ${e.message}"
+                    }
+                }
+                entry = zf.nextEntry
+            }
+        }
+        return errors
+    }
+
+    private fun sevenZip(file: File, password: String?): SevenZFile =
+        try {
+            if (password.isNullOrEmpty()) SevenZFile(file) else SevenZFile(file, password.toCharArray())
+        } catch (e: Exception) {
+            if (isWrongPassword(e)) throw PasswordRequiredException()
+            throw e
+        }
+
+    // ---------------------------------------------------------------- TAR family
+
+    private fun tarInput(file: File, format: ArchiveFormat): InputStream {
+        val base = BufferedInputStream(file.inputStream(), FileOps.DEFAULT_BUFFER)
+        return when (format) {
+            ArchiveFormat.TAR_GZ -> GzipCompressorInputStream(base)
+            ArchiveFormat.TAR_BZ2 -> BZip2CompressorInputStream(base)
+            ArchiveFormat.TAR_XZ -> XZCompressorInputStream(base)
+            else -> base
+        }
+    }
+
+    private fun openTarFamily(
+        file: File,
+        format: ArchiveFormat,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<ArchiveNode> {
+        if (format.isSingleStream) {
+            val name = singleStreamName(file, format)
+            return listOf(
+                ArchiveNode(
+                    name = name,
+                    fullName = name,
+                    isDirectory = false,
+                    size = singleStreamSize(file, format),
+                    packedSize = file.length(),
+                    encrypted = false,
+                    modified = file.lastModified()
+                )
+            )
+        }
+        val out = ArrayList<ArchiveNode>()
+        TarArchiveInputStream(tarInput(file, format)).use { tin ->
+            var entry: TarArchiveEntry? = tin.nextEntry
+            var index = 0
+            while (entry != null) {
+                if (cancelled.get()) break
+                index++
+                report(entry.name, index, index)
+                out += ArchiveNode(
+                    name = entry.name.trimEnd('/').substringAfterLast('/'),
+                    fullName = entry.name,
+                    isDirectory = entry.isDirectory,
+                    size = entry.size,
+                    packedSize = -1L,
+                    encrypted = false,
+                    modified = entry.lastModifiedDate?.time ?: 0L
+                )
+                entry = tin.nextEntry
+            }
+        }
+        return out
+    }
+
+    private fun extractTarFamily(
+        file: File,
+        format: ArchiveFormat,
+        destDir: File,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<String> {
+        val errors = ArrayList<String>()
+        if (format.isSingleStream) {
+            val name = singleStreamName(file, format)
+            val target = safeResolve(destDir, name)
+            try {
+                singleStreamInput(file, format).use { input ->
+                    BufferedOutputStream(target.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+                        input.copyTo(out, FileOps.DEFAULT_BUFFER)
+                    }
+                }
+                report(name, 1, 1)
+            } catch (e: Exception) {
+                errors += "$name: ${e.message}"
+            }
+            return errors
+        }
+        TarArchiveInputStream(tarInput(file, format)).use { tin ->
+            var entry: TarArchiveEntry? = tin.nextEntry
+            var done = 0
+            while (entry != null) {
+                if (cancelled.get()) break
+                done++
+                report(entry.name, done, done)
+                val target = try {
+                    safeResolve(destDir, entry.name)
+                } catch (e: Exception) {
+                    errors += "${entry.name}: ${e.message}"
+                    entry = tin.nextEntry
+                    continue
+                }
+                try {
+                    if (entry.isDirectory) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { out -> tin.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                    }
+                } catch (e: Exception) {
+                    errors += "${entry.name}: ${e.message}"
+                }
+                entry = tin.nextEntry
+            }
+        }
+        return errors
+    }
+
+    private fun singleStreamName(file: File, format: ArchiveFormat): String {
+        val n = file.name
+        val suffix = "." + format.extension
+        return if (n.lowercase().endsWith(suffix)) n.dropLast(suffix.length) else "$n.out"
+    }
+
+    private fun singleStreamSize(file: File, format: ArchiveFormat): Long =
+        try {
+            singleStreamInput(file, format).use { input ->
+                var total = 0L
+                val buf = ByteArray(FileOps.DEFAULT_BUFFER)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_PROBE) break
+                }
+                total
+            }
+        } catch (e: Exception) {
+            -1L
+        }
+
+    private fun singleStreamInput(file: File, format: ArchiveFormat): InputStream {
+        val base = BufferedInputStream(file.inputStream(), FileOps.DEFAULT_BUFFER)
+        return when (format) {
+            ArchiveFormat.GZIP -> GzipCompressorInputStream(base)
+            ArchiveFormat.BZIP2 -> BZip2CompressorInputStream(base)
+            ArchiveFormat.XZ -> XZCompressorInputStream(base)
+            else -> base
+        }
+    }
+
+    private fun createTar(
+        sources: List<File>,
+        dest: File,
+        format: ArchiveFormat,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ) {
+        val files = ArrayList<Pair<File, String>>()
+        for (src in sources) collectForTar(src, src.name, files)
+        val total = files.size
+        val raw = BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER)
+        val compressed: OutputStream = when (format) {
+            ArchiveFormat.TAR_GZ -> GzipCompressorOutputStream(raw)
+            ArchiveFormat.TAR_BZ2 -> BZip2CompressorOutputStream(raw)
+            ArchiveFormat.TAR_XZ -> XZCompressorOutputStream(raw)
+            else -> raw
+        }
+        TarArchiveOutputStream(compressed).use { tout ->
+            tout.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+            tout.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
+            var done = 0
+            for ((file, name) in files) {
+                if (cancelled.get()) break
+                done++
+                report(name, done, total)
+                val entry = TarArchiveEntry(file, if (file.isDirectory) "$name/" else name)
+                if (file.isDirectory) {
+                    entry.size = 0
+                    tout.putArchiveEntry(entry)
+                    tout.closeArchiveEntry()
+                } else {
+                    entry.size = file.length()
+                    tout.putArchiveEntry(entry)
+                    file.inputStream().use { it.copyTo(tout, FileOps.DEFAULT_BUFFER) }
+                    tout.closeArchiveEntry()
+                }
+            }
+        }
+        dest.setLastModified(System.currentTimeMillis())
+    }
+
+    private fun collectForTar(file: File, name: String, out: MutableList<Pair<File, String>>) {
+        out += file to name
+        if (file.isDirectory) {
+            file.listFiles()?.sortedBy { it.name }?.forEach { child ->
+                collectForTar(child, "$name/${child.name}", out)
+            }
+        }
+    }
+
+    private fun createSingleStream(
+        sources: List<File>,
+        dest: File,
+        format: ArchiveFormat,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ) {
+        val src = sources.firstOrNull() ?: error("Nothing to compress")
+        if (sources.size > 1 || src.isDirectory) {
+            error("${format.label} holds a single file. Select one file, or use TAR.GZ.")
+        }
+        report(src.name, 0, 1)
+        val raw = BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER)
+        val out: OutputStream = when (format) {
+            ArchiveFormat.GZIP -> GzipCompressorOutputStream(raw)
+            ArchiveFormat.BZIP2 -> BZip2CompressorOutputStream(raw)
+            ArchiveFormat.XZ -> XZCompressorOutputStream(raw)
+            else -> raw
+        }
+        out.use { target ->
+            src.inputStream().use { it.copyTo(target, FileOps.DEFAULT_BUFFER) }
+        }
+        report(src.name, 1, 1)
+    }
+
+    // ---------------------------------------------------------------- RAR (read only)
+
+    private fun openRar(file: File, password: String?): List<ArchiveNode> {
+        val archive = Archive(file)
+        try {
+            if (archive.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
+            if (!password.isNullOrEmpty()) archive.setPassword(password)
+            val out = ArrayList<ArchiveNode>()
+            archive.fileHeaders?.forEach { h ->
+                out += ArchiveNode(
+                    name = h.fileName.replace('\\', '/').trimEnd('/').substringAfterLast('/'),
+                    fullName = h.fileName.replace('\\', '/'),
+                    isDirectory = h.isDirectory,
+                    size = h.unpSize,
+                    packedSize = h.fullPackSize,
+                    encrypted = h.isEncrypted,
+                    modified = h.mTime?.time ?: 0L
+                )
+            }
+            return out
+        } finally {
+            archive.close()
+        }
+    }
+
+    private fun extractRar(
+        file: File,
+        password: String?,
+        destDir: File,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<String> {
+        val errors = ArrayList<String>()
+        val archive = Archive(file)
+        try {
+            if (!password.isNullOrEmpty()) archive.setPassword(password)
+            val headers = archive.fileHeaders ?: emptyList()
+            var done = 0
+            for (h in headers) {
+                if (cancelled.get()) break
+                done++
+                val name = h.fileName.replace('\\', '/')
+                report(name, done, headers.size)
+                val target = try {
+                    safeResolve(destDir, name)
+                } catch (e: Exception) {
+                    errors += "$name: ${e.message}"
+                    continue
+                }
+                if (h.isDirectory) {
+                    target.mkdirs()
+                    continue
+                }
+                try {
+                    target.parentFile?.mkdirs()
+                    target.outputStream().use { out -> archive.extractFile(h, out) }
+                } catch (e: Exception) {
+                    if (isWrongPassword(e)) throw WrongPasswordException()
+                    errors += "$name: ${e.message}"
+                }
+            }
+        } finally {
+            archive.close()
+        }
+        return errors
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun safeResolve(root: File, entryName: String): File {
+        val cleaned = entryName.replace('\\', '/').trimStart('/')
+        val parts = cleaned.split('/').filter { it.isNotEmpty() && it != "." }
+        if (parts.any { it == ".." }) throw IllegalStateException("Unsafe path")
+        var target = root
+        for (part in parts) target = File(target, part)
+        val rootPath = root.absolutePath
+        if (!target.absolutePath.startsWith(rootPath) && target.absolutePath != rootPath) {
+            throw IllegalStateException("Unsafe path")
+        }
+        return target
+    }
+
+    private const val MAX_PROBE = 64L * 1024 * 1024
+}
