@@ -231,7 +231,7 @@ object ArchiveService {
         report: Reporter,
         cancelled: AtomicBoolean
     ) {
-        val zip = ZipFile(dest)
+        val zip = zipFile(dest, password)
         zip.setCharset(Charsets.UTF_8)
         val params = ZipParameters().apply {
             compressionMethod = if (level <= 0) CompressionMethod.STORE else CompressionMethod.DEFLATE
@@ -874,7 +874,11 @@ object ArchiveService {
             WriteAccess.mkdirs(dest)
             return true
         }
-        zip.getInputStream(header).use { copyStream(it, dest) }
+        try {
+            zip.getInputStream(header).use { copyStream(it, dest) }
+        } catch (e: Exception) {
+            throw mapZipError(e, password)
+        }
         return true
     }
 
@@ -887,7 +891,14 @@ object ArchiveService {
                 WriteAccess.mkdirs(dest)
                 return true
             }
-            WriteAccess.open(dest).use { archive.extractFile(header, it) }
+            try {
+                WriteAccess.open(dest).use { archive.extractFile(header, it) }
+            } catch (e: Exception) {
+                if (isPasswordError(e)) {
+                    throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                }
+                throw e
+            }
             return true
         } finally {
             archive.close()
@@ -904,12 +915,19 @@ object ArchiveService {
                         WriteAccess.mkdirs(dest)
                         return true
                     }
-                    WriteAccess.open(dest).use { out ->
-                        while (true) {
-                            val read = zf.read(buffer)
-                            if (read < 0) break
-                            out.write(buffer, 0, read)
+                    try {
+                        WriteAccess.open(dest).use { out ->
+                            while (true) {
+                                val read = zf.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                            }
                         }
+                    } catch (e: Exception) {
+                        if (isPasswordError(e)) {
+                            throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                        }
+                        throw e
                     }
                     return true
                 }
