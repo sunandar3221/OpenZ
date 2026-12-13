@@ -17,6 +17,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -83,16 +87,19 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.Visibility
@@ -166,6 +173,7 @@ import java.io.File
 
 sealed interface AppDialog {
     data object NewFolder : AppDialog
+    data object NewFile : AppDialog
     data class Rename(val entry: FsEntry) : AppDialog
     data object DeleteConfirm : AppDialog
     data class DeleteSingle(val entry: FsEntry) : AppDialog
@@ -197,6 +205,7 @@ fun OpenZApp(vm: BrowserViewModel) {
     val textView by vm.textView.collectAsStateWithLifecycle()
     val editor by vm.editor.collectAsStateWithLifecycle()
     val pluginList by vm.plugins.collectAsStateWithLifecycle()
+    val storageVolumes by vm.storageVolumes.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     CompositionLocalProvider(LocalStrings provides stringsForCode(state.settings.language)) {
@@ -208,6 +217,7 @@ fun OpenZApp(vm: BrowserViewModel) {
             textView = textView,
             editor = editor,
             pluginList = pluginList,
+            storageVolumes = storageVolumes,
             context = context
         )
     }
@@ -223,6 +233,7 @@ private fun OpenZAppContent(
     textView: TextViewState?,
     editor: File?,
     pluginList: List<org.openz.core.plugin.PluginInfo>,
+    storageVolumes: List<FileOps.StorageVolumeInfo>,
     context: Context
 ) {
 
@@ -396,6 +407,7 @@ private fun OpenZAppContent(
                             activePopup = if (activePopup == TopPopup.OVERFLOW) TopPopup.NONE else TopPopup.OVERFLOW
                         },
                         onNewFolder = { dialog = AppDialog.NewFolder },
+                        onNewFile = { dialog = AppDialog.NewFile },
                         onCompress = { dialog = AppDialog.Compress },
                         onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                         onExtractHere = { vm.extractHere() },
@@ -432,6 +444,7 @@ private fun OpenZAppContent(
                             selectionMode = SelectionMode.FULL_ROW
                         },
                         onNewFolder = { dialog = AppDialog.NewFolder },
+                        onNewFile = { dialog = AppDialog.NewFile },
                         onCompress = { dialog = AppDialog.Compress },
                         onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                         onPlugins = {
@@ -454,6 +467,7 @@ private fun OpenZAppContent(
                         onDismissPopup = { activePopup = TopPopup.NONE },
                         onBack = vm::up,
                         onToggleStorageDropdown = {
+                            if (activePopup != TopPopup.STORAGE) vm.refreshStorages()
                             activePopup = if (activePopup == TopPopup.STORAGE) TopPopup.NONE else TopPopup.STORAGE
                         },
                         onToggleSearch = {
@@ -471,6 +485,7 @@ private fun OpenZAppContent(
                             selectionMode = SelectionMode.FULL_ROW
                         },
                         onNewFolder = { dialog = AppDialog.NewFolder },
+                        onNewFile = { dialog = AppDialog.NewFile },
                         onCompress = { dialog = AppDialog.Compress },
                         onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                         onExtractHere = { vm.extractHere() },
@@ -505,22 +520,32 @@ private fun OpenZAppContent(
                     label = "fabRotation"
                 )
                 Column(horizontalAlignment = Alignment.End) {
-                    if (fabMenuOpen) {
-                        FabMenuCard(
-                            onNewFolder = {
-                                fabMenuOpen = false
-                                dialog = AppDialog.NewFolder
-                            },
-                            onCreateArchive = {
-                                fabMenuOpen = false
-                                dialog = AppDialog.Compress
-                            },
-                            onOpenFile = {
-                                fabMenuOpen = false
-                                openFileLauncher.launch(arrayOf("*/*"))
-                            }
-                        )
-                        Spacer(Modifier.height(12.dp))
+                    AnimatedVisibility(
+                        visible = fabMenuOpen,
+                        enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 3 },
+                        exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 3 }
+                    ) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            FabMenuCard(
+                                onNewFolder = {
+                                    fabMenuOpen = false
+                                    dialog = AppDialog.NewFolder
+                                },
+                                onNewFile = {
+                                    fabMenuOpen = false
+                                    dialog = AppDialog.NewFile
+                                },
+                                onCreateArchive = {
+                                    fabMenuOpen = false
+                                    dialog = AppDialog.Compress
+                                },
+                                onOpenFile = {
+                                    fabMenuOpen = false
+                                    openFileLauncher.launch(arrayOf("*/*"))
+                                }
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
                     }
                     if (state.clipboard != null) {
                         SmallFloatingActionButton(
@@ -556,6 +581,10 @@ private fun OpenZAppContent(
                 .fillMaxSize()
         ) {
             val pullState = rememberPullToRefreshState()
+            var userRefreshing by remember { mutableStateOf(false) }
+            LaunchedEffect(state.loading) {
+                if (!state.loading) userRefreshing = false
+            }
             Column(modifier = Modifier.fillMaxSize()) {
                 if (!allFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     PermissionBanner(
@@ -563,7 +592,7 @@ private fun OpenZAppContent(
                         onDismiss = { allFiles = true }
                     )
                 }
-                AnimatedVisibility(visible = !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.02f || state.loading)) {
+                AnimatedVisibility(visible = !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.15f || userRefreshing)) {
                     StorageInfoStrip(
                         dir = File(state.dir),
                         itemCount = filteredEntries.size
@@ -602,13 +631,16 @@ private fun OpenZAppContent(
                 }
 
                 PullToRefreshBox(
-                    isRefreshing = state.loading,
-                    onRefresh = vm::refresh,
+                    isRefreshing = userRefreshing,
+                    onRefresh = {
+                        userRefreshing = true
+                        vm.refresh()
+                    },
                     state = pullState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     indicator = {
                         PullRefreshArcIndicator(
-                            isRefreshing = state.loading,
+                            isRefreshing = userRefreshing,
                             fraction = pullState.distanceFraction,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -690,7 +722,12 @@ private fun OpenZAppContent(
             }
 
             // Storage / Path dropdown panel (Screenshot 2)
-            if (activePopup == TopPopup.STORAGE) {
+            AnimatedVisibility(
+                visible = activePopup == TopPopup.STORAGE,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier.zIndex(10f)
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -699,20 +736,30 @@ private fun OpenZAppContent(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { activePopup = TopPopup.NONE }
-                        .zIndex(10f)
                 ) {
-                    StorageDropdownPanel(
-                        roots = vm.storageRoots(),
-                        onSelect = { path ->
-                            activePopup = TopPopup.NONE
-                            vm.openDir(path)
-                        }
-                    )
+                    AnimatedVisibility(
+                        visible = activePopup == TopPopup.STORAGE,
+                        enter = slideInVertically(tween(200)) { -it },
+                        exit = slideOutVertically(tween(160)) { -it }
+                    ) {
+                        StorageDropdownPanel(
+                            volumes = storageVolumes,
+                            onSelect = { path ->
+                                activePopup = TopPopup.NONE
+                                vm.openDir(path)
+                            }
+                        )
+                    }
                 }
             }
 
             // View & Sort options popup (Screenshot 3)
-            if (activePopup == TopPopup.VIEW_SORT) {
+            AnimatedVisibility(
+                visible = activePopup == TopPopup.VIEW_SORT,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.zIndex(10f)
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -720,7 +767,6 @@ private fun OpenZAppContent(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { activePopup = TopPopup.NONE }
-                        .zIndex(10f)
                 ) {
                     ViewSortPopup(
                         modifier = Modifier
@@ -790,8 +836,15 @@ private fun OpenZAppContent(
         )
     }
 
-    // File Tap Action Bottom Sheet (Screenshot 1 & 2 of file dan apk.7z)
-    tappedFile?.let { entry ->
+    var lastTappedFile by remember { mutableStateOf<FsEntry?>(null) }
+    if (tappedFile != null) lastTappedFile = tappedFile
+    AnimatedVisibility(
+        visible = tappedFile != null,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+        modifier = Modifier.zIndex(20f)
+    ) {
+        lastTappedFile?.let { entry ->
         FileTapBottomSheet(
             entry = entry,
             inArchive = state.inArchive,
@@ -841,10 +894,18 @@ private fun OpenZAppContent(
                 dialog = AppDialog.Properties(entry)
             }
         )
+        }
     }
 
-    // Item Context Action Bottom Sheet (Screenshot 6)
-    contextEntry?.let { entry ->
+    var lastContextEntry by remember { mutableStateOf<FsEntry?>(null) }
+    if (contextEntry != null) lastContextEntry = contextEntry
+    AnimatedVisibility(
+        visible = contextEntry != null,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+        modifier = Modifier.zIndex(20f)
+    ) {
+        lastContextEntry?.let { entry ->
         ItemContextBottomSheet(
             entry = entry,
             inArchive = state.inArchive,
@@ -884,6 +945,7 @@ private fun OpenZAppContent(
                 vm.toggleSelect(entry.name)
             }
         )
+        }
     }
 
     preview?.let { file ->
@@ -915,6 +977,13 @@ private fun OpenZAppContent(
             onDismiss = { dialog = null },
             onConfirm = { name ->
                 vm.newFolder(name)
+                dialog = null
+            }
+        )
+        AppDialog.NewFile -> NewFileDialog(
+            onDismiss = { dialog = null },
+            onConfirm = { name ->
+                vm.newFile(name)
                 dialog = null
             }
         )
@@ -1034,6 +1103,7 @@ private fun BrowserTopBar(
     onToggleOverflow: () -> Unit,
     onMultiSelect: () -> Unit,
     onNewFolder: () -> Unit,
+    onNewFile: () -> Unit,
     onCompress: () -> Unit,
     onOpenFile: () -> Unit,
     onExtractHere: () -> Unit,
@@ -1119,6 +1189,7 @@ private fun BrowserTopBar(
                     onDismiss = onDismissPopup,
                     onMultiSelect = onMultiSelect,
                     onNewFolder = onNewFolder,
+                    onNewFile = onNewFile,
                     onCompress = onCompress,
                     onOpenFile = onOpenFile,
                     onExtractHere = onExtractHere,
@@ -1143,6 +1214,7 @@ private fun SearchTopBar(
     onOverflow: () -> Unit,
     onMultiSelect: () -> Unit,
     onNewFolder: () -> Unit,
+    onNewFile: () -> Unit,
     onCompress: () -> Unit,
     onOpenFile: () -> Unit,
     onPlugins: () -> Unit,
@@ -1200,6 +1272,7 @@ private fun SearchTopBar(
                     onDismiss = onDismissPopup,
                     onMultiSelect = onMultiSelect,
                     onNewFolder = onNewFolder,
+                    onNewFile = onNewFile,
                     onCompress = onCompress,
                     onOpenFile = onOpenFile,
                     onExtractHere = {},
@@ -1262,6 +1335,7 @@ private fun OverflowPopupMenu(
     onDismiss: () -> Unit,
     onMultiSelect: () -> Unit,
     onNewFolder: () -> Unit,
+    onNewFile: () -> Unit,
     onCompress: () -> Unit,
     onOpenFile: () -> Unit,
     onExtractHere: () -> Unit,
@@ -1269,6 +1343,7 @@ private fun OverflowPopupMenu(
     onPlugins: () -> Unit,
     onSettings: () -> Unit
 ) {
+    val s = LocalStrings.current
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
@@ -1276,38 +1351,42 @@ private fun OverflowPopupMenu(
             .widthIn(min = 215.dp)
             .background(Color(0xFF252635))
     ) {
-        OverflowItem(Icons.Filled.CheckBox, "Multi-select") {
+        OverflowItem(Icons.Filled.CheckBox, s.multiSelect) {
             onDismiss()
             onMultiSelect()
         }
         if (!inArchive) {
-            OverflowItem(Icons.Filled.CreateNewFolder, "New folder") {
+            OverflowItem(Icons.Filled.CreateNewFolder, s.newFolder) {
                 onDismiss()
                 onNewFolder()
             }
-            OverflowItem(Icons.Filled.Archive, "Create archive") {
+            OverflowItem(Icons.Filled.NoteAdd, s.newFile) {
+                onDismiss()
+                onNewFile()
+            }
+            OverflowItem(Icons.Filled.Archive, s.createArchive) {
                 onDismiss()
                 onCompress()
             }
         } else {
-            OverflowItem(Icons.Filled.Storage, "Extract archive here") {
+            OverflowItem(Icons.Filled.Storage, s.extractHere) {
                 onDismiss()
                 onExtractHere()
             }
         }
-        OverflowItem(Icons.Filled.FileOpen, "Open file…") {
+        OverflowItem(Icons.Filled.FileOpen, s.openFile) {
             onDismiss()
             onOpenFile()
         }
-        OverflowItem(Icons.Filled.Refresh, "Refresh") {
+        OverflowItem(Icons.Filled.Refresh, s.refresh) {
             onDismiss()
             onRefresh()
         }
-        OverflowItem(Icons.Filled.Extension, "Plugins") {
+        OverflowItem(Icons.Filled.Extension, s.plugins) {
             onDismiss()
             onPlugins()
         }
-        OverflowItem(Icons.Filled.Settings, "Settings") {
+        OverflowItem(Icons.Filled.Settings, s.settings) {
             onDismiss()
             onSettings()
         }
@@ -1325,7 +1404,7 @@ private fun OverflowItem(icon: ImageVector, label: String, onClick: () -> Unit) 
 
 @Composable
 private fun StorageDropdownPanel(
-    roots: List<File>,
+    volumes: List<FileOps.StorageVolumeInfo>,
     onSelect: (String) -> Unit
 ) {
     Surface(
@@ -1340,31 +1419,32 @@ private fun StorageDropdownPanel(
         shadowElevation = 8.dp
     ) {
         Column(modifier = Modifier.padding(vertical = 8.dp)) {
-            roots.forEachIndexed { index, root ->
-                val isPrimary = index == 0
-                val stats = remember(root.absolutePath) { FileOps.storageStats(root) }
-                val label = when {
-                    isPrimary -> "Internal storage"
-                    root.name.isEmpty() -> "Root"
-                    else -> root.name
+            volumes.forEachIndexed { index, vol ->
+                val isPrimary = index == 0 && !vol.isRemovable
+                val stats = remember(vol.file.absolutePath) { FileOps.storageStats(vol.file) }
+                val (icon, tint) = when {
+                    vol.isUsb -> Icons.Filled.Usb to Color(0xFF4FC3F7)
+                    vol.isRemovable -> Icons.Filled.SdCard to Color(0xFFF5A623)
+                    isPrimary -> Icons.Filled.SdStorage to Color(0xFF4CAF50)
+                    else -> Icons.Filled.Folder to Color(0xFFF5A623)
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(root.absolutePath) }
+                        .clickable { onSelect(vol.file.absolutePath) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (isPrimary) Icons.Filled.SdStorage else Icons.Filled.Folder,
+                        imageVector = icon,
                         contentDescription = null,
-                        tint = if (isPrimary) Color(0xFF4CAF50) else Color(0xFFF5A623),
+                        tint = tint,
                         modifier = Modifier.size(30.dp)
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(label, fontSize = 15.5.sp, color = Color(0xFFF0F0F4))
-                        Text(root.absolutePath, fontSize = 12.5.sp, color = Color(0xFF9A9AA6), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(vol.label, fontSize = 15.5.sp, color = Color(0xFFF0F0F4))
+                        Text(vol.file.absolutePath, fontSize = 12.5.sp, color = Color(0xFF9A9AA6), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (stats != null) {
                         Column(horizontalAlignment = Alignment.End) {
@@ -1467,18 +1547,21 @@ private fun ViewSortTile(
 @Composable
 private fun FabMenuCard(
     onNewFolder: () -> Unit,
+    onNewFile: () -> Unit,
     onCreateArchive: () -> Unit,
     onOpenFile: () -> Unit
 ) {
+    val s = LocalStrings.current
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Color(0xFF252635),
         shadowElevation = 8.dp
     ) {
         Column(modifier = Modifier.padding(vertical = 6.dp)) {
-            FabMenuRow(Icons.Filled.CreateNewFolder, "New folder", onNewFolder)
-            FabMenuRow(Icons.Filled.Archive, "Create archive", onCreateArchive)
-            FabMenuRow(Icons.Filled.FileOpen, "Open file…", onOpenFile)
+            FabMenuRow(Icons.Filled.CreateNewFolder, s.newFolder, onNewFolder)
+            FabMenuRow(Icons.Filled.NoteAdd, s.newFile, onNewFile)
+            FabMenuRow(Icons.Filled.Archive, s.createArchive, onCreateArchive)
+            FabMenuRow(Icons.Filled.FileOpen, s.openFile, onOpenFile)
         }
     }
 }
@@ -1698,6 +1781,7 @@ private fun SelectionTopBar(
     onToggleViewSort: () -> Unit,
     onToggleOverflow: () -> Unit,
     onNewFolder: () -> Unit,
+    onNewFile: () -> Unit,
     onCompress: () -> Unit,
     onOpenFile: () -> Unit,
     onExtractHere: () -> Unit,
@@ -1767,6 +1851,7 @@ private fun SelectionTopBar(
                         onDismiss = onDismissPopup,
                         onMultiSelect = onDeselectAll,
                         onNewFolder = onNewFolder,
+                        onNewFile = onNewFile,
                         onCompress = onCompress,
                         onOpenFile = onOpenFile,
                         onExtractHere = onExtractHere,

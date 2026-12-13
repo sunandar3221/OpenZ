@@ -94,14 +94,34 @@ fun NewFolderDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New folder") },
+        containerColor = Color(0xFF1E1E24),
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("New folder", color = Color(0xFFF0F0F4)) },
         text = { DialogField(name, "Folder name", { name = it }) },
         confirmButton = {
             TextButton(onClick = { if (name.isNotBlank()) onConfirm(name) }, enabled = name.isNotBlank()) {
-                Text("Create")
+                Text("Create", color = Color(0xFFB5B0EB))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color(0xFFB5B0EB)) } }
+    )
+}
+
+@Composable
+fun NewFileDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E1E24),
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("New file", color = Color(0xFFF0F0F4)) },
+        text = { DialogField(name, "File name", { name = it }) },
+        confirmButton = {
+            TextButton(onClick = { if (name.isNotBlank()) onConfirm(name) }, enabled = name.isNotBlank()) {
+                Text("Create", color = Color(0xFFB5B0EB))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color(0xFFB5B0EB)) } }
     )
 }
 
@@ -625,35 +645,60 @@ fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String) -
 fun ProgressDialog(progress: ProgressState, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = { },
-        title = { Text(progress.title, fontSize = 16.sp) },
+        containerColor = Color(0xFF1E1E24),
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(progress.title, fontSize = 17.sp, color = Color(0xFFF0F0F4)) },
         text = {
             Column {
                 if (progress.indeterminate) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp),
+                        color = Color(0xFF8C8CE0),
+                        trackColor = Color(0xFF3A3A48)
+                    )
                 } else {
                     LinearProgressIndicator(
-                        progress = { progress.fraction },
-                        modifier = Modifier.fillMaxWidth()
+                        progress = { progress.fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp),
+                        color = Color(0xFF8C8CE0),
+                        trackColor = Color(0xFF3A3A48)
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    progress.detail,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (progress.total > 0) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        "${progress.current} / ${progress.total}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        progress.detail,
+                        fontSize = 12.sp,
+                        color = Color(0xFF9A9AA6),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (!progress.indeterminate && progress.total > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${(progress.fraction * 100).roundToInt().coerceIn(0, 100)}%",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFB5B0EB)
+                        )
+                    }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(onClick = onCancel) {
+                Text("Cancel", color = Color(0xFFB5B0EB))
+            }
+        },
         dismissButton = null
     )
 }

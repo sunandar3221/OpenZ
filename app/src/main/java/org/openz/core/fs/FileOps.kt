@@ -3,6 +3,7 @@ package org.openz.core.fs
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import org.openz.core.archive.ArchiveFormat
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
@@ -32,14 +33,63 @@ object FileOps {
     fun hasAllFilesAccess(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
-    fun storageRoots(context: Context, privileged: Boolean = false): List<File> {
-        val roots = LinkedHashSet<File>()
-        roots += Environment.getExternalStorageDirectory()
-        roots += Environment.getRootDirectory()
-        if (privileged) roots += File("/data")
+    data class StorageVolumeInfo(
+        val file: File,
+        val label: String,
+        val isRemovable: Boolean,
+        val isUsb: Boolean
+    )
+
+    fun storageVolumes(context: Context, privileged: Boolean = false): List<StorageVolumeInfo> {
+        val out = LinkedHashMap<String, StorageVolumeInfo>()
+        fun add(file: File, label: String, removable: Boolean, usb: Boolean) {
+            if (!file.isDirectory) return
+            val path = file.absolutePath
+            if (path !in out) {
+                out[path] = StorageVolumeInfo(file, label, removable, usb)
+            }
+        }
+
+        val primary = Environment.getExternalStorageDirectory()
+        add(primary, "Internal storage", removable = false, usb = false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                sm?.storageVolumes?.forEach { vol ->
+                    val dir = vol.directory ?: return@forEach
+                    val desc = runCatching { vol.getDescription(context) }.getOrNull().orEmpty()
+                    val isPrimary = dir.absolutePath == primary.absolutePath
+                    val label = when {
+                        isPrimary -> "Internal storage"
+                        desc.isNotBlank() -> desc
+                        else -> dir.name.ifEmpty { dir.absolutePath }
+                    }
+                    val usb = label.contains("usb", ignoreCase = true) ||
+                        dir.name.contains("usb", ignoreCase = true) ||
+                        dir.name.contains("otg", ignoreCase = true)
+                    add(dir, label, removable = vol.isRemovable, usb = usb)
+                }
+            }
+        }
+
         val storage = File("/storage")
-        storage.listFiles()?.sortedBy { it.name }?.forEach { if (it.isDirectory && it.canRead()) roots += it }
-        // App-specific external dirs expose secondary volumes on Android 9 and below.
+        storage.listFiles()?.sortedBy { it.name }?.forEach { dir ->
+            if (dir.isDirectory && dir.canRead() && dir.name != "emulated" && dir.name != "self") {
+                val usb = dir.name.contains("usb", ignoreCase = true) || dir.name.contains("otg", ignoreCase = true)
+                add(dir, if (usb) "USB (${dir.name})" else "SD Card (${dir.name})", removable = true, usb = usb)
+            }
+        }
+
+        if (privileged) {
+            File("/mnt/media_rw").listFiles()?.sortedBy { it.name }?.forEach { dir ->
+                if (dir.isDirectory) {
+                    val usb = dir.name.contains("usb", ignoreCase = true) || dir.name.contains("otg", ignoreCase = true)
+                    add(dir, if (usb) "USB (${dir.name})" else "SD Card (${dir.name})", removable = true, usb = usb)
+                }
+            }
+        }
+
         context.getExternalFilesDirs(null)
             .filterNotNull()
             .mapNotNull { path ->
@@ -48,9 +98,18 @@ object FileOps {
                 val i = p.indexOf(marker)
                 if (i > 0) File(p.substring(0, i)) else null
             }
-            .forEach { if (it.isDirectory) roots += it }
-        return roots.filter { it.isDirectory }.distinctBy { it.absolutePath }
+            .forEach { dir ->
+                val usb = dir.name.contains("usb", ignoreCase = true)
+                add(dir, if (dir.absolutePath == primary.absolutePath) "Internal storage" else dir.name, removable = dir.absolutePath != primary.absolutePath, usb = usb)
+            }
+
+        add(Environment.getRootDirectory(), "Root", removable = false, usb = false)
+        if (privileged) add(File("/data"), "Data", removable = false, usb = false)
+        return out.values.toList()
     }
+
+    fun storageRoots(context: Context, privileged: Boolean = false): List<File> =
+        storageVolumes(context, privileged).map { it.file }
 
     /** Null when the directory cannot be listed with app permissions. */
     fun list(dir: File, showHidden: Boolean, sortBy: SortBy, ascending: Boolean): List<FsEntry>? {
@@ -159,6 +218,15 @@ object FileOps {
         var done = 0
         for (src in sources) {
             if (cancelled.get()) break
+            if (move && src.parentFile?.absolutePath == targetDir.absolutePath) {
+                continue
+            }
+            val srcPath = src.absolutePath
+            val destDirPath = targetDir.absolutePath
+            if (destDirPath == srcPath || destDirPath.startsWith(srcPath + File.separator)) {
+                errors += "${src.name}: Cannot copy folder into itself"
+                continue
+            }
             val dest = uniqueChild(targetDir, src.name)
             val before = errors.size
             done = copyOne(src, dest, report, cancelled, done, total, errors)
@@ -186,6 +254,16 @@ object FileOps {
         require(!WriteAccess.exists(dir)) { "Already exists" }
         if (!WriteAccess.mkdirs(dir)) error("Cannot create folder - grant Shizuku access")
         return dir
+    }
+
+    fun createFile(parent: File, name: String): File {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "Name is empty" }
+        require(!trimmed.contains('/')) { "Name contains '/'" }
+        val file = File(parent, trimmed)
+        require(!WriteAccess.exists(file)) { "Already exists" }
+        WriteAccess.open(file).close()
+        return file
     }
 
     private fun collect(f: File, out: MutableList<File>) {

@@ -116,7 +116,9 @@ data class Strings(
     val extractToFolder: (String) -> String,
     val compressToZip: String,
     val compressTo7z: String,
-    val editText: String
+    val editText: String,
+    val newFile: String,
+    val fileName: String
 )
 
 private val EN = Strings(
@@ -210,7 +212,9 @@ private val EN = Strings(
     extractToFolder = { "Extract to ./$it/" },
     compressToZip = "Compress to *.zip",
     compressTo7z = "Compress to *.7z",
-    editText = "Edit text"
+    editText = "Edit text",
+    newFile = "New file",
+    fileName = "File name"
 )
 
 private val ID = Strings(
@@ -304,7 +308,9 @@ private val ID = Strings(
     extractToFolder = { "Ekstrak ke ./$it/" },
     compressToZip = "Kompres ke *.zip",
     compressTo7z = "Kompres ke *.7z",
-    editText = "Edit teks"
+    editText = "Edit teks",
+    newFile = "Berkas baru",
+    fileName = "Nama berkas"
 )
 
 private val JA = Strings(
@@ -398,7 +404,9 @@ private val JA = Strings(
     extractToFolder = { "./$it/ に展開" },
     compressToZip = "*.zip に圧縮",
     compressTo7z = "*.7z に圧縮",
-    editText = "テキストを編集"
+    editText = "テキストを編集",
+    newFile = "新しいファイル",
+    fileName = "ファイル名"
 )
 
 private val KO = Strings(
@@ -492,7 +500,9 @@ private val KO = Strings(
     extractToFolder = { "./$it/에 압축 풀기" },
     compressToZip = "*.zip으로 압축",
     compressTo7z = "*.7z로 압축",
-    editText = "텍스트 편집"
+    editText = "텍스트 편집",
+    newFile = "새 파일",
+    fileName = "파일 이름"
 )
 
 private val ES = Strings(
@@ -586,7 +596,9 @@ private val ES = Strings(
     extractToFolder = { "Extraer en ./$it/" },
     compressToZip = "Comprimir en *.zip",
     compressTo7z = "Comprimir en *.7z",
-    editText = "Editar texto"
+    editText = "Editar texto",
+    newFile = "Nuevo archivo",
+    fileName = "Nombre de archivo"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

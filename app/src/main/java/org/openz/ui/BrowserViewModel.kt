@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -140,6 +141,20 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
     val plugins = _plugins.asStateFlow()
 
+    private val _storageVolumes = MutableStateFlow<List<FileOps.StorageVolumeInfo>>(emptyList())
+    val storageVolumes = _storageVolumes.asStateFlow()
+
+    private val storageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            refreshStorages()
+            when (intent.action) {
+                Intent.ACTION_MEDIA_MOUNTED -> message("Storage mounted")
+                Intent.ACTION_MEDIA_UNMOUNTED, Intent.ACTION_MEDIA_REMOVED, Intent.ACTION_MEDIA_EJECT ->
+                    message("Storage removed")
+            }
+        }
+    }
+
     private val pluginCallback = object : PluginManager.Callback {
         override fun toast(message: String) {
             this@BrowserViewModel.message(message)
@@ -163,6 +178,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     init {
         ShizukuShell.install(context)
         refreshPrivilege()
+        refreshStorages()
+        registerStorageReceiver()
         load()
         refreshPlugins(bindEnabled = false)
         // The Shizuku binder arrives asynchronously, usually a moment after the activity starts.
@@ -634,6 +651,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun newFile(name: String) {
+        val dir = File(_ui.value.dir)
+        startTask("Creating file", indeterminate = true) { _ ->
+            val created = withContext(Dispatchers.IO) { FileOps.createFile(dir, name) }
+            message("File ${created.name} created")
+        }
+    }
+
     fun rename(entry: FsEntry, newName: String) {
         startTask("Renaming", indeterminate = true) { _ ->
             withContext(Dispatchers.IO) { FileOps.rename(entry.toFile(), newName) }
@@ -1088,6 +1113,34 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun storageRoots(): List<File> = FileOps.storageRoots(context, _ui.value.shizukuGranted)
 
+    fun refreshStorages() {
+        _storageVolumes.value = FileOps.storageVolumes(context, _ui.value.shizukuGranted)
+    }
+
+    private fun registerStorageReceiver() {
+        val mediaFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+            addDataScheme("file")
+        }
+        val usbFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(storageReceiver, mediaFilter, Context.RECEIVER_EXPORTED)
+                context.registerReceiver(storageReceiver, usbFilter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(storageReceiver, mediaFilter)
+                context.registerReceiver(storageReceiver, usbFilter)
+            }
+        }
+    }
+
     fun message(text: String) {
         _messages.tryEmit(text)
     }
@@ -1187,6 +1240,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { context.unregisterReceiver(storageReceiver) }
         PluginManager.closeAll(context)
         super.onCleared()
     }

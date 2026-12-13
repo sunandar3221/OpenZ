@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.openz.core.fs.FileOps
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
@@ -72,6 +73,64 @@ class ArchiveServiceTest {
             assertTrue(Rar5Archive.isRar5(rar5))
             assertFalse(Rar5Archive.isRar5(rar4))
             assertFalse(Rar5Archive.isRar5(empty))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun zipCreateAndExtractReportPercentageProgress() {
+        val root = Files.createTempDirectory("openz-zip-prog").toFile()
+        try {
+            val src = File(root, "hello.txt").apply { writeText("hello openz ".repeat(500)) }
+            val zipFile = File(root, "out.zip")
+            val createTotals = ArrayList<Int>()
+            ArchiveService.create(
+                sources = listOf(src),
+                dest = zipFile,
+                format = ArchiveFormat.ZIP,
+                password = null,
+                level = 5,
+                report = { _, _, total -> createTotals += total },
+                cancelled = AtomicBoolean(false)
+            )
+            assertTrue(zipFile.exists() && zipFile.length() > 0)
+            assertTrue(createTotals.any { it == 100 })
+
+            val outDir = File(root, "out").apply { mkdirs() }
+            val extractTotals = ArrayList<Int>()
+            val errors = ArchiveService.extract(
+                file = zipFile,
+                format = ArchiveFormat.ZIP,
+                password = null,
+                destDir = outDir,
+                report = { _, _, total -> extractTotals += total },
+                cancelled = AtomicBoolean(false)
+            )
+            assertTrue(errors.isEmpty())
+            assertTrue(extractTotals.any { it == 100 })
+            assertEquals(src.readText(), File(outDir, "hello.txt").readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fileOpsCreateFileAndRejectSelfCopy() {
+        val root = Files.createTempDirectory("openz-fileops").toFile()
+        try {
+            val created = FileOps.createFile(root, "notes.txt")
+            assertTrue(created.exists() && created.isFile)
+
+            val folder = File(root, "sub").apply { mkdirs() }
+            val errors = FileOps.copyOrMove(
+                sources = listOf(folder),
+                targetDir = folder,
+                move = false,
+                report = { _, _, _ -> },
+                cancelled = AtomicBoolean(false)
+            )
+            assertEquals(1, errors.size)
         } finally {
             root.deleteRecursively()
         }

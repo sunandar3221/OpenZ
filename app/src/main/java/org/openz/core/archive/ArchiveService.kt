@@ -32,6 +32,8 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -108,23 +110,28 @@ object ArchiveService {
             scratchDir?.let { WriteAccess.mkdirs(it) }
             target.delete()
         }
-        when (format) {
-            ArchiveFormat.ZIP -> createZip(sources, target, password, level, report, cancelled)
-            ArchiveFormat.SEVEN_ZIP -> createSevenZip(sources, target, password, level, report, cancelled)
-            ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
-                createTar(sources, target, format, report, cancelled)
-            ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
-                createSingleStream(sources, target, format, report, cancelled)
-            else -> throw UnsupportedFormatException(format)
-        }
-        if (cancelled.get()) {
+        try {
+            when (format) {
+                ArchiveFormat.ZIP -> createZip(sources, target, password, level, report, cancelled)
+                ArchiveFormat.SEVEN_ZIP -> createSevenZip(sources, target, password, level, report, cancelled)
+                ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
+                    createTar(sources, target, format, report, cancelled)
+                ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
+                    createSingleStream(sources, target, format, report, cancelled)
+                else -> throw UnsupportedFormatException(format)
+            }
+            if (cancelled.get()) {
+                target.delete()
+                return
+            }
+            if (target != dest) {
+                val copied = WriteAccess.copyOver(target, dest)
+                target.delete()
+                if (!copied) error("Cannot write ${dest.absolutePath} — grant Shizuku access")
+            }
+        } catch (t: Throwable) {
             target.delete()
-            return
-        }
-        if (target != dest) {
-            val copied = WriteAccess.copyOver(target, dest)
-            target.delete()
-            if (!copied) error("Cannot write ${dest.absolutePath} — grant Shizuku access")
+            throw t
         }
     }
 
@@ -180,12 +187,12 @@ object ArchiveService {
         } catch (e: Exception) {
             throw mapZipError(e, password)
         }
+        val totalBytes = headers.sumOf { it.uncompressedSize.coerceAtLeast(0L) }.coerceAtLeast(1L)
+        var doneBytes = 0L
         val errors = ArrayList<String>()
-        var done = 0
         for (h in headers) {
             if (cancelled.get()) break
-            done++
-            report(h.fileName, done, headers.size)
+            report(h.fileName, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
             val target = try {
                 safeResolve(destDir, h.fileName)
             } catch (e: Exception) {
@@ -198,7 +205,9 @@ object ArchiveService {
                 } else {
                     zip.getInputStream(h).use { input ->
                         BufferedOutputStream(WriteAccess.open(target), FileOps.DEFAULT_BUFFER).use { out ->
-                            input.copyTo(out, FileOps.DEFAULT_BUFFER)
+                            copyWithProgress(input, out, h.fileName, doneBytes, totalBytes, report) { added ->
+                                doneBytes += added
+                            }
                         }
                     }
                     WriteAccess.touch(target, h.lastModifiedTime)
@@ -236,38 +245,36 @@ object ArchiveService {
                 aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
             }
         }
-        val total = sources.size
-        var done = 0
-        for (src in sources) {
+        val files = ArrayList<CollectedFile>()
+        for (src in sources) collectForTar(src, src.name, files)
+        val totalBytes = files.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
+        var doneBytes = 0L
+        for (item in files) {
             if (cancelled.get()) break
-            report(src.name, done, total)
-            if (src.canRead()) {
-                if (src.isDirectory) zip.addFolder(src, params) else zip.addFiles(listOf(src), params)
-            } else {
-                val collected = ArrayList<CollectedFile>()
-                collectForTar(src, src.name, collected)
-                for (item in collected) {
-                    if (cancelled.get()) break
-                    if (item.isDirectory) {
-                        val hasChildren = collected.any { it !== item && it.name.startsWith("${item.name}/") }
-                        if (!hasChildren) {
-                            val dirParams = ZipParameters(params).apply {
-                                fileNameInZip = "${item.name}/"
-                                compressionMethod = CompressionMethod.STORE
-                                isEncryptFiles = false
-                            }
-                            zip.addStream(ByteArrayInputStream(ByteArray(0)), dirParams)
-                        }
-                    } else {
-                        val entryParams = ZipParameters(params).apply {
-                            fileNameInZip = item.name
-                            if (item.modified > 0) lastModifiedFileTime = item.modified
-                        }
-                        ReadAccess.open(item.file).use { zip.addStream(it, entryParams) }
+            report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+            if (item.isDirectory) {
+                val hasChildren = files.any { it !== item && it.name.startsWith("${item.name}/") }
+                if (!hasChildren) {
+                    val dirParams = ZipParameters(params).apply {
+                        fileNameInZip = "${item.name}/"
+                        compressionMethod = CompressionMethod.STORE
+                        isEncryptFiles = false
                     }
+                    zip.addStream(ByteArrayInputStream(ByteArray(0)), dirParams)
+                }
+            } else {
+                val entryParams = ZipParameters(params).apply {
+                    fileNameInZip = item.name
+                    if (item.modified > 0) lastModifiedFileTime = item.modified
+                }
+                ReadAccess.open(item.file).use { raw ->
+                    val counted = CountingInputStream(raw) { n ->
+                        doneBytes += n
+                        report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                    }
+                    zip.addStream(counted, entryParams)
                 }
             }
-            done++
         }
     }
 
@@ -300,14 +307,13 @@ object ArchiveService {
         val files = ArrayList<CollectedFile>()
         for (src in sources) collectForTar(src, src.name, files)
         val options = LZMA2Options(level.coerceIn(0, 9))
-        val total = files.size
+        val totalBytes = files.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
+        var doneBytes = 0L
         SevenZOutputFile(dest).use { out ->
             out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
-            var done = 0
             for (item in files) {
                 if (cancelled.get()) break
-                done++
-                report(item.name, done, total)
+                report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                 val directory = item.isDirectory
                 val entry = SevenZArchiveEntry()
                 entry.setName(if (directory && !item.name.endsWith("/")) "${item.name}/" else item.name)
@@ -319,7 +325,12 @@ object ArchiveService {
                 }
                 out.putArchiveEntry(entry)
                 if (!directory) {
-                    ReadAccess.open(item.file).use { input -> copyInto(input, out) }
+                    ReadAccess.open(item.file).use { input ->
+                        copyInto(input, out) { n ->
+                            doneBytes += n
+                            report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                        }
+                    }
                 }
                 out.closeArchiveEntry()
             }
@@ -328,12 +339,13 @@ object ArchiveService {
     }
 
     /** `SevenZOutputFile` is not an `OutputStream`, so `copyTo` does not apply. */
-    private fun copyInto(input: InputStream, out: SevenZOutputFile) {
+    private fun copyInto(input: InputStream, out: SevenZOutputFile, onBytes: (Int) -> Unit = {}) {
         val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
             out.write(buffer, 0, read)
+            onBytes(read)
         }
     }
 
@@ -375,13 +387,13 @@ object ArchiveService {
     ): List<String> {
         val errors = ArrayList<String>()
         sevenZip(file, password).use { zf ->
+            val totalBytes = zf.entries.sumOf { it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
+            var doneBytes = 0L
             var entry = zf.nextEntry
-            var done = 0
             val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
             while (entry != null) {
                 if (cancelled.get()) break
-                done++
-                report(entry.name, done, 0)
+                report(entry.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                 val target = try {
                     safeResolve(destDir, entry.name)
                 } catch (e: Exception) {
@@ -398,6 +410,8 @@ object ArchiveService {
                                 val read = zf.read(buffer)
                                 if (read < 0) break
                                 out.write(buffer, 0, read)
+                                doneBytes += read
+                                report(entry.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                             }
                         }
                         entry.lastModifiedDate?.let { WriteAccess.touch(target, it.time) }
@@ -569,7 +583,8 @@ object ArchiveService {
     ) {
         val files = ArrayList<CollectedFile>()
         for (src in sources) collectForTar(src, src.name, files)
-        val total = files.size
+        val totalBytes = files.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
+        var doneBytes = 0L
         val raw = BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER)
         val compressed: OutputStream = when (format) {
             ArchiveFormat.TAR_GZ -> GzipCompressorOutputStream(raw)
@@ -580,11 +595,9 @@ object ArchiveService {
         TarArchiveOutputStream(compressed).use { tout ->
             tout.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
             tout.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
-            var done = 0
             for (item in files) {
                 if (cancelled.get()) break
-                done++
-                report(item.name, done, total)
+                report(item.name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                 val entryName = if (item.isDirectory) "${item.name}/" else item.name
                 val entry = if (item.file.canRead()) {
                     TarArchiveEntry(item.file, entryName)
@@ -601,7 +614,11 @@ object ArchiveService {
                 } else {
                     entry.size = item.size
                     tout.putArchiveEntry(entry)
-                    ReadAccess.open(item.file).use { it.copyTo(tout, FileOps.DEFAULT_BUFFER) }
+                    ReadAccess.open(item.file).use { input ->
+                        copyWithProgress(input, tout, item.name, doneBytes, totalBytes, report) { added ->
+                            doneBytes += added
+                        }
+                    }
                     tout.closeArchiveEntry()
                 }
             }
@@ -691,12 +708,12 @@ object ArchiveService {
         try {
             if (!password.isNullOrEmpty()) archive.setPassword(password)
             val headers = archive.fileHeaders ?: emptyList()
-            var done = 0
+            val totalBytes = headers.sumOf { it.unpSize.coerceAtLeast(0L) }.coerceAtLeast(1L)
+            var doneBytes = 0L
             for (h in headers) {
                 if (cancelled.get()) break
-                done++
                 val name = h.fileName.replace('\\', '/')
-                report(name, done, headers.size)
+                report(name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                 val target = try {
                     safeResolve(destDir, name)
                 } catch (e: Exception) {
@@ -708,7 +725,10 @@ object ArchiveService {
                     continue
                 }
                 try {
-                    WriteAccess.open(target).use { out -> archive.extractFile(h, out) }
+                    CountingOutputStream(WriteAccess.open(target)) { n ->
+                        doneBytes += n
+                        report(name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                    }.use { out -> archive.extractFile(h, out) }
                 } catch (e: Exception) {
                     if (isWrongPassword(e)) throw WrongPasswordException()
                     errors += "$name: ${e.message}"
@@ -855,6 +875,59 @@ object ArchiveService {
             throw IllegalStateException("Unsafe path")
         }
         return target
+    }
+
+    private fun copyWithProgress(
+        input: InputStream,
+        out: OutputStream,
+        name: String,
+        startBytes: Long,
+        totalBytes: Long,
+        report: Reporter,
+        onAdded: (Long) -> Unit
+    ) {
+        val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+        var current = startBytes
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            current += read
+            onAdded(read.toLong())
+            report(name, (current * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+        }
+    }
+
+    private class CountingInputStream(
+        input: InputStream,
+        private val onBytes: (Int) -> Unit
+    ) : FilterInputStream(input) {
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0) onBytes(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (n > 0) onBytes(n)
+            return n
+        }
+    }
+
+    private class CountingOutputStream(
+        out: OutputStream,
+        private val onBytes: (Int) -> Unit
+    ) : FilterOutputStream(out) {
+        override fun write(b: Int) {
+            out.write(b)
+            onBytes(1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+            if (len > 0) onBytes(len)
+        }
     }
 
     private const val MAX_PROBE = 64L * 1024 * 1024
