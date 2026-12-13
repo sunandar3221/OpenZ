@@ -67,7 +67,8 @@ jobs:
         run: |
           mkdir -p artifacts
           find app/build/outputs/apk -name '*.apk' -exec cp {} artifacts/ \;
-          find text/build/outputs/apk -name '*.apk' -exec sh -c 'cp "$1" "artifacts/text-$(basename "$1")"' _ {} \;
+          # The :text module already names its outputs text-debug.apk / text-release.apk.
+          find text/build/outputs/apk -name '*.apk' -exec cp {} artifacts/ \;
           ls -l artifacts
 
       - name: Upload APKs
@@ -76,6 +77,24 @@ jobs:
           name: openz-apks
           path: artifacts/*.apk
           if-no-files-found: error
+
+      - name: Publish rolling build (main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build
+          body: |
+            Build otomatis dari `main` (${{ github.sha }}).
+
+            - `app-release.apk` — OpenZ (R8, signed debug key)
+            - `text-release.apk` — OpenZ Teks (R8, signed debug key)
+            - `*-debug.apk` — varian debug
+
+            Versi stabil ada di halaman Release bertag `v*`.
+          prerelease: true
+          files: artifacts/*.apk
+          overwrite_files: true
 
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
