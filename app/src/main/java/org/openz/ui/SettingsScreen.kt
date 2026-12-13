@@ -1,5 +1,7 @@
 package org.openz.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,6 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.openz.data.Settings
+import org.openz.ui.i18n.AppLanguage
+import org.openz.ui.i18n.LocalStrings
+import org.openz.ui.i18n.resolveLanguage
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,9 +53,12 @@ fun SettingsScreen(
     onAmoled: (Boolean) -> Unit,
     onConfirmDelete: (Boolean) -> Unit,
     onLevel: (Int) -> Unit,
+    onLanguage: (String) -> Unit,
     onRequestShizuku: () -> Unit,
     onTestShizuku: () -> Unit
 ) {
+    val s = LocalStrings.current
+    var langMenu by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -59,7 +69,7 @@ fun SettingsScreen(
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                title = { Text("Settings", fontSize = 17.sp) }
+                title = { Text(s.settings, fontSize = 17.sp) }
             )
         }
     ) { padding ->
@@ -70,33 +80,63 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             SettingSwitch(
-                title = "Show hidden files",
-                subtitle = "Display names starting with a dot",
+                title = s.showHiddenTitle,
+                subtitle = s.showHiddenSub,
                 checked = settings.showHidden,
                 onChecked = { onShowHidden() }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             SettingSwitch(
-                title = "AMOLED black theme",
-                subtitle = "Pure black background",
+                title = s.amoledTitle,
+                subtitle = s.amoledSub,
                 checked = settings.amoled,
                 onChecked = onAmoled
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             SettingSwitch(
-                title = "Confirm before delete",
-                subtitle = "Ask before removing files",
+                title = s.confirmDeleteTitle,
+                subtitle = s.confirmDeleteSub,
                 checked = settings.confirmDelete,
                 onChecked = onConfirmDelete
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { langMenu = true }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                val selectedLang = AppLanguage.entries.firstOrNull { it.code == settings.language } ?: AppLanguage.AUTO
+                val resolved = resolveLanguage(settings.language)
+                Column {
+                    Text(s.languageTitle, fontSize = 15.sp)
+                    Text(
+                        if (selectedLang == AppLanguage.AUTO) "${selectedLang.displayName} → ${resolved.displayName}"
+                        else selectedLang.displayName,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(expanded = langMenu, onDismissRequest = { langMenu = false }) {
+                    AppLanguage.entries.forEach { lang ->
+                        DropdownMenuItem(
+                            text = { Text(lang.displayName) },
+                            onClick = {
+                                langMenu = false
+                                onLanguage(lang.code)
+                            }
+                        )
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 var level by remember(settings.compressionLevel) {
                     mutableStateOf(settings.compressionLevel.toFloat())
                 }
-                Text("Default compression level", fontSize = 15.sp)
+                Text(s.defaultLevelTitle, fontSize = 15.sp)
                 Text(
-                    "Current: ${level.roundToInt()}",
+                    s.currentLevel(level.roundToInt()),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -145,7 +185,7 @@ fun SettingsScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.3.0", fontSize = 15.sp)
+                Text("OpenZ 1.4.0", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",

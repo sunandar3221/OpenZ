@@ -102,6 +102,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -135,6 +136,8 @@ import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
 import org.openz.data.ViewMode
 import org.openz.text.TextEditorApp
+import org.openz.ui.i18n.LocalStrings
+import org.openz.ui.i18n.stringsForCode
 import java.io.File
 
 sealed interface AppDialog {
@@ -167,6 +170,33 @@ fun OpenZApp(vm: BrowserViewModel) {
     val editor by vm.editor.collectAsStateWithLifecycle()
     val pluginList by vm.plugins.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    CompositionLocalProvider(LocalStrings provides stringsForCode(state.settings.language)) {
+        OpenZAppContent(
+            vm = vm,
+            state = state,
+            progress = progress,
+            preview = preview,
+            textView = textView,
+            editor = editor,
+            pluginList = pluginList,
+            context = context
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OpenZAppContent(
+    vm: BrowserViewModel,
+    state: BrowserUiState,
+    progress: ProgressState?,
+    preview: File?,
+    textView: TextViewState?,
+    editor: File?,
+    pluginList: List<org.openz.core.plugin.PluginInfo>,
+    context: Context
+) {
 
     val snackbarHost = remember { SnackbarHostState() }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -254,6 +284,7 @@ fun OpenZApp(vm: BrowserViewModel) {
             onAmoled = vm::setAmoled,
             onConfirmDelete = vm::setConfirmDelete,
             onLevel = vm::setCompressionLevel,
+            onLanguage = vm::setLanguage,
             onRequestShizuku = vm::requestShizuku,
             onTestShizuku = vm::testShizuku
         )
@@ -1411,26 +1442,6 @@ private fun ParentGridItem(onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun ParentFolderIcon(size: androidx.compose.ui.unit.Dp) {
-    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-        Icon(
-            Icons.Filled.Folder,
-            contentDescription = null,
-            tint = Color(0xFFF5A623),
-            modifier = Modifier.fillMaxSize()
-        )
-        Icon(
-            Icons.Filled.ArrowUpward,
-            contentDescription = null,
-            tint = Color(0xFF6BBF3B),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(size * 0.5f)
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
@@ -1532,104 +1543,6 @@ private fun EntryGridItem(
             textAlign = TextAlign.Center
         )
     }
-}
-
-@Composable
-private fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: androidx.compose.ui.unit.Dp) {
-    val context = LocalContext.current
-    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-        when {
-            !inArchive && entry.kind == EntryKind.IMAGE -> {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(File(entry.path))
-                        .size(128, 128)
-                        .crossfade(false)
-                        .build(),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(size * 0.92f)
-                        .clip(RoundedCornerShape(6.dp)),
-                    contentScale = ContentScale.Crop
-                )
-            }
-            entry.isDirectory -> {
-                Icon(
-                    Icons.Filled.Folder,
-                    contentDescription = null,
-                    tint = Color(0xFFF5A623),
-                    modifier = Modifier.fillMaxSize()
-                )
-                folderBadge(entry.name)?.let { badge ->
-                    Icon(
-                        badge,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(3.dp)
-                            .size(size * 0.4f)
-                    )
-                }
-            }
-            entry.kind == EntryKind.ARCHIVE -> {
-                Box(
-                    modifier = Modifier
-                        .size(width = size * 0.82f, height = size * 0.95f)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xFFF59E0B)),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFD97706))
-                            .padding(vertical = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = entry.format?.extension?.uppercase()?.take(4) ?: "ZIP",
-                            color = Color.White,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-            else -> {
-                val lower = entry.name.lowercase()
-                val isWeb = lower.endsWith(".html") || lower.endsWith(".htm")
-                Icon(
-                    imageVector = when {
-                        isWeb -> Icons.Filled.Public
-                        entry.kind == EntryKind.VIDEO -> Icons.Filled.Movie
-                        entry.kind == EntryKind.AUDIO -> Icons.Filled.MusicNote
-                        entry.kind == EntryKind.TEXT -> Icons.Filled.Description
-                        else -> Icons.Filled.InsertDriveFile
-                    },
-                    contentDescription = null,
-                    tint = when {
-                        isWeb -> Color(0xFF6B93B8)
-                        entry.kind == EntryKind.VIDEO -> Color(0xFFBA68C8)
-                        entry.kind == EntryKind.AUDIO -> Color(0xFFA828C8)
-                        entry.kind == EntryKind.TEXT -> Color(0xFFC8CCD0)
-                        else -> Color(0xFF90A4AE)
-                    },
-                    modifier = Modifier.size(size * 0.85f)
-                )
-            }
-        }
-    }
-}
-
-private fun folderBadge(name: String): ImageVector? = when (name.lowercase()) {
-    "download", "downloads" -> Icons.Filled.Download
-    "documents" -> Icons.Filled.Description
-    "pictures", "dcim", "camera" -> Icons.Filled.PhotoLibrary
-    "movies" -> Icons.Filled.Movie
-    "music" -> Icons.Filled.MusicNote
-    "android" -> Icons.Filled.Android
-    else -> null
 }
 
 private fun leftMeta(entry: FsEntry, inArchive: Boolean): String {

@@ -712,6 +712,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setViewMode(mode: ViewMode) = applySettings(_ui.value.settings.copy(viewMode = mode), reload = false)
 
+    fun setLanguage(code: String) = applySettings(_ui.value.settings.copy(language = code), reload = false)
+
     fun copySingle(entry: FsEntry, move: Boolean) {
         if (_ui.value.inArchive) {
             message("Entries inside an archive are read-only")

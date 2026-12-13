@@ -12,7 +12,8 @@ data class Settings(
     val amoled: Boolean = false,
     val confirmDelete: Boolean = true,
     val compressionLevel: Int = 6,
-    val viewMode: ViewMode = ViewMode.DETAILED
+    val viewMode: ViewMode = ViewMode.DETAILED,
+    val language: String = "auto"
 ) {
     companion object {
         fun read(p: SharedPreferences): Settings = Settings(
@@ -22,7 +23,8 @@ data class Settings(
             amoled = p.getBoolean("amoled", false),
             confirmDelete = p.getBoolean("confirmDelete", true),
             compressionLevel = p.getInt("level", 6),
-            viewMode = runCatching { ViewMode.valueOf(p.getString("viewMode", "DETAILED")!!) }.getOrDefault(ViewMode.DETAILED)
+            viewMode = runCatching { ViewMode.valueOf(p.getString("viewMode", "DETAILED")!!) }.getOrDefault(ViewMode.DETAILED),
+            language = p.getString("language", "auto") ?: "auto"
         )
     }
 
@@ -35,6 +37,7 @@ data class Settings(
             .putBoolean("confirmDelete", confirmDelete)
             .putInt("level", compressionLevel)
             .putString("viewMode", viewMode.name)
+            .putString("language", language)
             .apply()
     }
 }
