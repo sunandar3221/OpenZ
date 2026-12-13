@@ -44,8 +44,15 @@ class ArchiveFormatTest {
     fun createFormatsAreWritableContainers() {
         val formats = ArchiveFormat.createFormats
         assertEquals(true, formats.contains(ArchiveFormat.ZIP))
-        assertEquals(false, formats.contains(ArchiveFormat.SEVEN_ZIP))
+        assertEquals(true, formats.contains(ArchiveFormat.SEVEN_ZIP))
         assertEquals(false, formats.contains(ArchiveFormat.RAR))
         assertEquals(false, formats.contains(ArchiveFormat.GZIP))
+    }
+
+    @Test
+    fun onlyZipEncrypts() {
+        assertEquals(true, ArchiveFormat.ZIP.encryptable)
+        assertEquals(false, ArchiveFormat.SEVEN_ZIP.encryptable)
+        assertEquals(false, ArchiveFormat.TAR_GZ.encryptable)
     }
 }

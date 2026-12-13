@@ -7,7 +7,11 @@ import net.lingala.zip4j.model.enums.CompressionLevel
 import net.lingala.zip4j.model.enums.CompressionMethod
 import net.lingala.zip4j.model.enums.EncryptionMethod
 import net.lingala.zip4j.ZipFile
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.sevenz.SevenZMethod
+import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
@@ -20,18 +24,22 @@ import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import com.github.junrar.Archive
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.Reporter
+import org.openz.core.fs.WriteAccess
 import org.openz.core.model.ArchiveNode
+import org.tukaani.xz.LZMA2Options
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.Date
 
 class PasswordRequiredException : Exception("Password required")
 class WrongPasswordException : Exception("Wrong password")
 class UnsupportedFormatException(format: ArchiveFormat) :
     Exception("${format.label} creation is not supported by OpenZ yet")
+class UnsupportedEncryptionException(message: String) : Exception(message)
 
 /**
  * Archive read/write engine.
@@ -49,7 +57,11 @@ object ArchiveService {
         cancelled: AtomicBoolean
     ): List<ArchiveNode> = when (format) {
         ArchiveFormat.ZIP -> openZip(file, password)
-        ArchiveFormat.RAR -> openRar(file, password)
+        ArchiveFormat.RAR -> if (Rar5Archive.isRar5(file)) {
+            Rar5Archive.list(file)
+        } else {
+            openRar(file, password)
+        }
         ArchiveFormat.SEVEN_ZIP -> openSevenZip(file, password, report, cancelled)
         else -> openTarFamily(file, format, report, cancelled)
     }
@@ -62,10 +74,14 @@ object ArchiveService {
         report: Reporter,
         cancelled: AtomicBoolean
     ): List<String> {
-        destDir.mkdirs()
+        WriteAccess.mkdirs(destDir)
         return when (format) {
             ArchiveFormat.ZIP -> extractZip(file, password, destDir, report, cancelled)
-            ArchiveFormat.RAR -> extractRar(file, password, destDir, report, cancelled)
+            ArchiveFormat.RAR -> if (Rar5Archive.isRar5(file)) {
+                Rar5Archive.extract(file, destDir, report, cancelled)
+            } else {
+                extractRar(file, password, destDir, report, cancelled)
+            }
             ArchiveFormat.SEVEN_ZIP -> extractSevenZip(file, password, destDir, report, cancelled)
             else -> extractTarFamily(file, format, destDir, report, cancelled)
         }
@@ -78,17 +94,42 @@ object ArchiveService {
         password: String?,
         level: Int,
         report: Reporter,
-        cancelled: AtomicBoolean
+        cancelled: AtomicBoolean,
+        scratchDir: File? = null
     ) {
         if (sources.isEmpty()) error("Nothing to compress")
+        // A protected destination (`Android/data`) cannot be opened by the app process, so the
+        // archive is built in the cache first and copied over with the shell afterwards.
+        val direct = canWriteDirectly(dest)
+        val target = if (direct || scratchDir == null) dest else File(scratchDir, dest.name)
+        if (target != dest) {
+            scratchDir?.let { WriteAccess.mkdirs(it) }
+            target.delete()
+        }
         when (format) {
-            ArchiveFormat.ZIP -> createZip(sources, dest, password, level, report, cancelled)
+            ArchiveFormat.ZIP -> createZip(sources, target, password, level, report, cancelled)
+            ArchiveFormat.SEVEN_ZIP -> createSevenZip(sources, target, password, level, report, cancelled)
             ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
-                createTar(sources, dest, format, report, cancelled)
+                createTar(sources, target, format, report, cancelled)
             ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
-                createSingleStream(sources, dest, format, report, cancelled)
+                createSingleStream(sources, target, format, report, cancelled)
             else -> throw UnsupportedFormatException(format)
         }
+        if (target != dest) {
+            val copied = WriteAccess.copyOver(target, dest)
+            target.delete()
+            if (!copied) error("Cannot write ${dest.absolutePath} — grant Shizuku access")
+        }
+    }
+
+    /** Probes the destination without leaving a half-written archive behind. */
+    private fun canWriteDirectly(dest: File): Boolean {
+        dest.parentFile?.let { WriteAccess.mkdirs(it) }
+        return runCatching {
+            dest.outputStream().close()
+            dest.delete()
+            true
+        }.getOrDefault(false)
     }
 
     // ---------------------------------------------------------------- ZIP family
@@ -147,15 +188,14 @@ object ArchiveService {
             }
             try {
                 if (h.isDirectory) {
-                    target.mkdirs()
+                    WriteAccess.mkdirs(target)
                 } else {
-                    target.parentFile?.mkdirs()
                     zip.getInputStream(h).use { input ->
-                        BufferedOutputStream(target.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+                        BufferedOutputStream(WriteAccess.open(target), FileOps.DEFAULT_BUFFER).use { out ->
                             input.copyTo(out, FileOps.DEFAULT_BUFFER)
                         }
                     }
-                    if (h.lastModifiedTime > 0) target.setLastModified(h.lastModifiedTime)
+                    WriteAccess.touch(target, h.lastModifiedTime)
                 }
             } catch (e: Exception) {
                 if (isWrongPassword(e)) throw WrongPasswordException()
@@ -213,6 +253,50 @@ object ArchiveService {
 
     // ---------------------------------------------------------------- 7-Zip
 
+    private fun createSevenZip(
+        sources: List<File>,
+        dest: File,
+        password: String?,
+        level: Int,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ) {
+        if (!password.isNullOrEmpty()) {
+            throw UnsupportedEncryptionException(
+                "7Z encryption is not supported — create the archive without a password"
+            )
+        }
+        val files = ArrayList<Pair<File, String>>()
+        for (src in sources) collectForTar(src, src.name, files)
+        val options = LZMA2Options(level.coerceIn(0, 9))
+        val total = files.size
+        SevenZOutputFile(dest).use { out ->
+            out.setContentMethods(listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2, options)))
+            var done = 0
+            for ((file, name) in files) {
+                if (cancelled.get()) break
+                done++
+                report(name, done, total)
+                val directory = file.isDirectory
+                val entry = SevenZArchiveEntry()
+                entry.setName(if (directory && !name.endsWith("/")) "$name/" else name)
+                entry.setDirectory(directory)
+                if (!directory) entry.setSize(file.length())
+                val modified = file.lastModified()
+                if (modified > 0) {
+                    entry.setLastModifiedDate(Date(modified))
+                    entry.setHasLastModifiedDate(true)
+                }
+                out.putArchiveEntry(entry)
+                if (!directory) {
+                    file.inputStream().use { it.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                }
+                out.closeArchiveEntry()
+            }
+        }
+        WriteAccess.touch(dest, System.currentTimeMillis())
+    }
+
     private fun openSevenZip(
         file: File,
         password: String?,
@@ -266,20 +350,17 @@ object ArchiveService {
                     continue
                 }
                 if (entry.isDirectory) {
-                    target.mkdirs()
+                    WriteAccess.mkdirs(target)
                 } else {
                     try {
-                        target.parentFile?.mkdirs()
-                        target.outputStream().use { out ->
+                        WriteAccess.open(target).use { out ->
                             while (true) {
                                 val read = zf.read(buffer)
                                 if (read < 0) break
                                 out.write(buffer, 0, read)
                             }
                         }
-                        if (entry.lastModifiedDate != null) {
-                            target.setLastModified(entry.lastModifiedDate.time)
-                        }
+                        entry.lastModifiedDate?.let { WriteAccess.touch(target, it.time) }
                     } catch (e: Exception) {
                         if (isWrongPassword(e)) throw WrongPasswordException()
                         errors += "${entry.name}: ${e.message}"
@@ -367,7 +448,7 @@ object ArchiveService {
             val target = safeResolve(destDir, name)
             try {
                 singleStreamInput(file, format).use { input ->
-                    BufferedOutputStream(target.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+                    BufferedOutputStream(WriteAccess.open(target), FileOps.DEFAULT_BUFFER).use { out ->
                         input.copyTo(out, FileOps.DEFAULT_BUFFER)
                     }
                 }
@@ -393,10 +474,9 @@ object ArchiveService {
                 }
                 try {
                     if (entry.isDirectory) {
-                        target.mkdirs()
+                        WriteAccess.mkdirs(target)
                     } else {
-                        target.parentFile?.mkdirs()
-                        target.outputStream().use { out -> tin.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                        WriteAccess.open(target).use { out -> tin.copyTo(out, FileOps.DEFAULT_BUFFER) }
                     }
                 } catch (e: Exception) {
                     errors += "${entry.name}: ${e.message}"
@@ -450,7 +530,7 @@ object ArchiveService {
         val files = ArrayList<Pair<File, String>>()
         for (src in sources) collectForTar(src, src.name, files)
         val total = files.size
-        val raw = BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER)
+        val raw = BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER)
         val compressed: OutputStream = when (format) {
             ArchiveFormat.TAR_GZ -> GzipCompressorOutputStream(raw)
             ArchiveFormat.TAR_BZ2 -> BZip2CompressorOutputStream(raw)
@@ -478,7 +558,7 @@ object ArchiveService {
                 }
             }
         }
-        dest.setLastModified(System.currentTimeMillis())
+        WriteAccess.touch(dest, System.currentTimeMillis())
     }
 
     private fun collectForTar(file: File, name: String, out: MutableList<Pair<File, String>>) {
@@ -502,7 +582,7 @@ object ArchiveService {
             error("${format.label} holds a single file. Select one file, or use TAR.GZ.")
         }
         report(src.name, 0, 1)
-        val raw = BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER)
+        val raw = BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER)
         val out: OutputStream = when (format) {
             ArchiveFormat.GZIP -> GzipCompressorOutputStream(raw)
             ArchiveFormat.BZIP2 -> BZip2CompressorOutputStream(raw)
@@ -565,12 +645,11 @@ object ArchiveService {
                     continue
                 }
                 if (h.isDirectory) {
-                    target.mkdirs()
+                    WriteAccess.mkdirs(target)
                     continue
                 }
                 try {
-                    target.parentFile?.mkdirs()
-                    target.outputStream().use { out -> archive.extractFile(h, out) }
+                    WriteAccess.open(target).use { out -> archive.extractFile(h, out) }
                 } catch (e: Exception) {
                     if (isWrongPassword(e)) throw WrongPasswordException()
                     errors += "$name: ${e.message}"
@@ -595,7 +674,11 @@ object ArchiveService {
         val name = entryName.replace('\\', '/').trimStart('/')
         return when (format) {
             ArchiveFormat.ZIP -> extractZipEntry(file, password, name, dest)
-            ArchiveFormat.RAR -> extractRarEntry(file, password, name, dest)
+            ArchiveFormat.RAR -> if (Rar5Archive.isRar5(file)) {
+                Rar5Archive.extractEntry(file, name, dest)
+            } else {
+                extractRarEntry(file, password, name, dest)
+            }
             ArchiveFormat.SEVEN_ZIP -> extractSevenZipEntry(file, password, name, dest)
             else -> extractTarEntry(file, format, name, dest)
         }
@@ -605,8 +688,7 @@ object ArchiveService {
         candidate != null && candidate.replace('\\', '/').trimStart('/') == name
 
     private fun copyStream(input: InputStream, dest: File) {
-        dest.parentFile?.mkdirs()
-        BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+        BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER).use { out ->
             input.copyTo(out, FileOps.DEFAULT_BUFFER)
         }
     }
@@ -619,7 +701,7 @@ object ArchiveService {
             throw mapZipError(e, password)
         } ?: return false
         if (header.isDirectory) {
-            dest.mkdirs()
+            WriteAccess.mkdirs(dest)
             return true
         }
         zip.getInputStream(header).use { copyStream(it, dest) }
@@ -632,11 +714,10 @@ object ArchiveService {
             if (!password.isNullOrEmpty()) archive.setPassword(password)
             val header = archive.fileHeaders?.firstOrNull { sameName(it.fileName, name) } ?: return false
             if (header.isDirectory) {
-                dest.mkdirs()
+                WriteAccess.mkdirs(dest)
                 return true
             }
-            dest.parentFile?.mkdirs()
-            dest.outputStream().use { archive.extractFile(header, it) }
+            WriteAccess.open(dest).use { archive.extractFile(header, it) }
             return true
         } finally {
             archive.close()
@@ -650,11 +731,10 @@ object ArchiveService {
             while (entry != null) {
                 if (sameName(entry.name, name)) {
                     if (entry.isDirectory) {
-                        dest.mkdirs()
+                        WriteAccess.mkdirs(dest)
                         return true
                     }
-                    dest.parentFile?.mkdirs()
-                    dest.outputStream().use { out ->
+                    WriteAccess.open(dest).use { out ->
                         while (true) {
                             val read = zf.read(buffer)
                             if (read < 0) break
@@ -680,11 +760,10 @@ object ArchiveService {
             while (entry != null) {
                 if (sameName(entry.name, name)) {
                     if (entry.isDirectory) {
-                        dest.mkdirs()
+                        WriteAccess.mkdirs(dest)
                         return true
                     }
-                    dest.parentFile?.mkdirs()
-                    BufferedOutputStream(dest.outputStream(), FileOps.DEFAULT_BUFFER).use { out ->
+                    BufferedOutputStream(WriteAccess.open(dest), FileOps.DEFAULT_BUFFER).use { out ->
                         val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
                         var remaining = entry.size
                         while (remaining > 0) {
@@ -705,7 +784,8 @@ object ArchiveService {
 
     // ---------------------------------------------------------------- helpers
 
-    private fun safeResolve(root: File, entryName: String): File {
+    /** Resolves [entryName] under [root], refusing absolute paths and `..` segments (zip-slip). */
+    internal fun safeResolve(root: File, entryName: String): File {
         val cleaned = entryName.replace('\\', '/').trimStart('/')
         val parts = cleaned.split('/').filter { it.isNotEmpty() && it != "." }
         if (parts.any { it == ".." }) throw IllegalStateException("Unsafe path")

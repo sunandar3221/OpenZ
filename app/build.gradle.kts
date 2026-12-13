@@ -25,8 +25,8 @@ android {
         applicationId = "org.openz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -102,6 +102,8 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
     implementation("net.lingala.zip4j:zip4j:2.11.5")
     implementation("com.github.junrar:junrar:7.5.5")
+    // RAR5 is not readable by junrar; libarchive (via JNI) covers it in native code.
+    implementation("me.zhanghai.android.libarchive:library:1.1.4")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("dev.rikka.shizuku:api:13.1.5")

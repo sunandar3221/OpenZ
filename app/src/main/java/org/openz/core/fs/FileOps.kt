@@ -107,12 +107,12 @@ object FileOps {
 
     fun uniqueChild(dir: File, name: String): File {
         var candidate = File(dir, name)
-        if (!candidate.exists()) return candidate
+        if (!WriteAccess.exists(candidate)) return candidate
         val dot = name.lastIndexOf('.')
         val base = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
         var i = 1
-        while (candidate.exists()) {
+        while (WriteAccess.exists(candidate)) {
             candidate = File(dir, "$base ($i)$ext")
             i++
         }
@@ -130,7 +130,7 @@ object FileOps {
             if (cancelled.get()) break
             done++
             report(f.name, done, total)
-            if (!f.delete() && f.exists()) errors += f.absolutePath
+            if (!WriteAccess.delete(f)) errors += f.absolutePath
         }
         return errors
     }
@@ -151,7 +151,7 @@ object FileOps {
             val before = errors.size
             done = copyOne(src, dest, report, cancelled, done, total, errors)
             if (errors.size != before) continue
-            if (move && src.exists() && !deleteQuiet(src)) errors += src.absolutePath
+            if (move && src.exists() && !WriteAccess.delete(src)) errors += src.absolutePath
         }
         return errors
     }
@@ -161,8 +161,8 @@ object FileOps {
         require(trimmed.isNotEmpty()) { "Name is empty" }
         require(!trimmed.contains('/')) { "Name contains '/'" }
         val dest = File(file.parentFile ?: File("/"), trimmed)
-        require(!dest.exists() || dest.absolutePath == file.absolutePath) { "Already exists" }
-        if (!file.renameTo(dest)) error("Rename failed")
+        require(!WriteAccess.exists(dest) || dest.absolutePath == file.absolutePath) { "Already exists" }
+        if (!WriteAccess.rename(file, dest)) error("Rename failed")
         return dest
     }
 
@@ -171,8 +171,8 @@ object FileOps {
         require(trimmed.isNotEmpty()) { "Name is empty" }
         require(!trimmed.contains('/')) { "Name contains '/'" }
         val dir = File(parent, trimmed)
-        require(!dir.exists()) { "Already exists" }
-        if (!dir.mkdirs()) error("Cannot create folder")
+        require(!WriteAccess.exists(dir)) { "Already exists" }
+        if (!WriteAccess.mkdirs(dir)) error("Cannot create folder - grant Shizuku access")
         return dir
     }
 
@@ -195,7 +195,7 @@ object FileOps {
     ): Int {
         var done = doneIn
         if (src.isDirectory) {
-            if (!dest.exists() && !dest.mkdirs()) {
+            if (!dest.isDirectory && !WriteAccess.mkdirs(dest)) {
                 errors += src.absolutePath
                 return done
             }
@@ -208,9 +208,9 @@ object FileOps {
         }
         try {
             src.inputStream().use { input ->
-                dest.outputStream().use { output -> input.copyTo(output, DEFAULT_BUFFER) }
+                WriteAccess.open(dest).use { output -> input.copyTo(output, DEFAULT_BUFFER) }
             }
-            dest.setLastModified(src.lastModified())
+            WriteAccess.touch(dest, src.lastModified())
         } catch (e: Exception) {
             errors += "${src.absolutePath}: ${e.message}"
         }
@@ -219,10 +219,8 @@ object FileOps {
         return done
     }
 
-    private fun deleteQuiet(f: File): Boolean {
-        if (f.isDirectory) f.listFiles()?.forEach { deleteQuiet(it) }
-        return f.delete()
-    }
+    /** Pushes a locally edited copy back to its original path, through the shell if needed. */
+    fun writeBackTo(source: File, target: File): Boolean = WriteAccess.copyOver(source, target)
 
     const val DEFAULT_BUFFER = 128 * 1024
 }

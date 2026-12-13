@@ -23,6 +23,7 @@ import org.openz.core.archive.ArchiveService
 import org.openz.core.archive.PasswordRequiredException
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.SortBy
+import org.openz.core.fs.WriteAccess
 import org.openz.core.model.ArchiveNode
 import org.openz.core.model.EntryKind
 import org.openz.core.model.FsEntry
@@ -96,7 +97,9 @@ data class TextViewState(
     val file: File,
     val name: String,
     val content: String,
-    val truncated: Boolean
+    val truncated: Boolean,
+    /** Set when [file] is a cache copy of a protected file; saves are pushed back here. */
+    val origin: File? = null
 )
 
 class BrowserViewModel(app: Application) : AndroidViewModel(app) {
@@ -124,6 +127,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val _editor = MutableStateFlow<File?>(null)
     val editor = _editor.asStateFlow()
 
+    /** Original path when [editor] holds a cache copy of a protected file. */
+    private var editorOrigin: File? = null
+
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
     val plugins = _plugins.asStateFlow()
 
@@ -148,6 +154,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private var loadJob: Job? = null
 
     init {
+        ShizukuShell.install(context)
         refreshPrivilege()
         load()
         refreshPlugins(bindEnabled = false)
@@ -427,7 +434,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     message("${readable.name} is not a text file")
                     openTextExternally(readable)
                 } else {
-                    _textView.value = view
+                    _textView.value = if (readable == file) view else view.copy(origin = file)
                 }
             }
         }
@@ -437,14 +444,31 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         _textView.value = null
     }
 
-    /** Opens the built-in editor for [file]; the viewer and editor are mutually exclusive. */
-    fun editText(file: File) {
+    /**
+     * Opens the built-in editor for [file]. [origin] is the real path when [file] is only a cache
+     * copy, so a successful save can be written back through the shell.
+     */
+    fun editText(file: File, origin: File? = null) {
         _textView.value = null
+        editorOrigin = origin
         _editor.value = file
     }
 
     fun closeEditor() {
         _editor.value = null
+        editorOrigin = null
+    }
+
+    /** The editor saved [saved]; copy it over the original protected file. */
+    fun editorSaved(saved: File) {
+        val origin = editorOrigin ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { FileOps.writeBackTo(saved, origin) }
+            message(
+                if (ok) "Saved ${origin.name}"
+                else "Cannot write ${origin.name} — grant Shizuku access"
+            )
+        }
     }
 
     /** "Open with" from the built-in viewer: any editor the user has installed. */
@@ -707,14 +731,15 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val sources = state.selection.map { it.toFile() }.ifEmpty { listOf(dir) }
         val fileName = if (name.contains('.')) name else ArchiveFormat.suggestedName(format, name)
         val dest = File(dir, fileName)
-        if (dest.exists()) {
+        if (WriteAccess.exists(dest)) {
             message("$fileName already exists")
             return
         }
         startTask("Compressing to $fileName") { task ->
             withContext(Dispatchers.IO) {
                 ArchiveService.create(sources, dest, format, password, level,
-                    { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                    { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                    scratchDir = File(context.cacheDir, "compress"))
             }
             _ui.update { it.copy(selected = emptySet()) }
             message("Created $fileName")

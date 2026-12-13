@@ -3,6 +3,7 @@ package org.openz.text
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import org.openz.core.fs.WriteAccess
 import java.io.File
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -49,8 +50,9 @@ internal object TextFiles {
             } ?: error("No output stream")
         }.isSuccess
 
+    /** Plain-file save. Routed through [WriteAccess] so protected paths go via the shell. */
     fun write(file: File, text: String, charset: Charset, bom: Boolean): Boolean =
-        runCatching { file.outputStream().use { it.write(encode(text, charset, bom)) } }.isSuccess
+        runCatching { WriteAccess.open(file).use { it.write(encode(text, charset, bom)) } }.isSuccess
 
     fun humanSize(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"

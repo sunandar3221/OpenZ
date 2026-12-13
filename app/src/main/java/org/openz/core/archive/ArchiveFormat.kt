@@ -6,7 +6,8 @@ package org.openz.core.archive
  * Read support comes from three engines:
  *  - ZIP family  -> zip4j (AES, split volumes)
  *  - TAR family  -> Apache Commons Compress (+ XZ for Java)
- *  - 7Z / RAR    -> Commons Compress (read) / junrar (read)
+ *  - 7Z / RAR4   -> Commons Compress (read/write 7Z) / junrar (read RAR4)
+ *  - RAR5        -> libarchive through `me.zhanghai.android.libarchive` (read only)
  */
 enum class ArchiveFormat(
     val label: String,
@@ -15,7 +16,7 @@ enum class ArchiveFormat(
     val canCreate: Boolean
 ) {
     ZIP("ZIP", "zip", true),
-    SEVEN_ZIP("7Z", "7z", false),
+    SEVEN_ZIP("7Z", "7z", true),
     TAR("TAR", "tar", true),
     TAR_GZ("TAR.GZ", "tar.gz", true),
     TAR_BZ2("TAR.BZ2", "tar.bz2", true),
@@ -34,6 +35,10 @@ enum class ArchiveFormat(
 
     val creatable: Boolean
         get() = canCreate
+
+    /** Only ZIP creation can encrypt; 7Z and the TAR family are written unencrypted. */
+    val encryptable: Boolean
+        get() = this == ZIP
 
     companion object {
         val createFormats: List<ArchiveFormat> =

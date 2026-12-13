@@ -182,7 +182,8 @@ fun OpenZApp(vm: BrowserViewModel) {
         TextEditorApp(
             initialUri = Uri.fromFile(file),
             sharedText = null,
-            onClose = vm::closeEditor
+            onClose = vm::closeEditor,
+            onSaved = vm::editorSaved
         )
         return
     }
@@ -350,7 +351,7 @@ fun OpenZApp(vm: BrowserViewModel) {
         TextViewerDialog(
             view = view,
             onDismiss = vm::closeText,
-            onEdit = { vm.editText(view.file) },
+            onEdit = { vm.editText(view.file, view.origin) },
             onOpenWith = { vm.openTextExternally(view.file) }
         )
     }

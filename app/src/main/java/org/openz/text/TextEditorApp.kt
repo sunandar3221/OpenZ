@@ -81,7 +81,13 @@ private data class OpenDoc(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TextEditorApp(initialUri: Uri?, sharedText: String?, onClose: () -> Unit) {
+fun TextEditorApp(
+    initialUri: Uri?,
+    sharedText: String?,
+    onClose: () -> Unit,
+    /** Called after a successful save to a plain file, so the caller can push it back. */
+    onSaved: ((File) -> Unit)? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -136,6 +142,7 @@ fun TextEditorApp(initialUri: Uri?, sharedText: String?, onClose: () -> Unit) {
         val ok = withContext(Dispatchers.IO) { TextFiles.write(file, value.text, d.charset, d.bom) }
         if (ok) {
             dirty = false
+            onSaved?.invoke(file)
             notify("Saved ${d.name}")
         } else {
             notify("Save failed")

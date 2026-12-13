@@ -15,6 +15,7 @@ import org.openz.shell.IShellService
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -24,6 +25,17 @@ import java.util.concurrent.atomic.AtomicReference
  * not running, or the user has not granted the API permission.
  */
 object ShizukuShell {
+
+    /**
+     * Application context used by the write helpers below. They are called from archive and file
+     * engines that have no Context of their own, so the context is installed once by the UI.
+     */
+    @Volatile
+    private var app: Context? = null
+
+    fun install(context: Context) {
+        app = context.applicationContext
+    }
 
     fun available(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
@@ -45,6 +57,7 @@ object ShizukuShell {
 
     /** Binds the user service ahead of the first protected-path listing. */
     fun warmUp(context: Context) {
+        install(context)
         if (System.currentTimeMillis() < retryAfterMs) return
         service(context)
     }
@@ -102,12 +115,37 @@ object ShizukuShell {
         }.getOrNull()
     }
 
+    // ------------------------------------------------------------------ writes
+
+    private fun api(): IShellService? {
+        val context = app ?: return null
+        return service(context)
+    }
+
+    /** Shell-side write stream for [path]; missing parents are created by the shell. */
+    fun openWrite(path: String, append: Boolean = false): OutputStream? {
+        val fd = runCatching { api()?.openWrite(path, append) }.getOrNull() ?: return null
+        return ParcelFileDescriptor.AutoCloseOutputStream(fd)
+    }
+
+    fun createDirectories(path: String): Boolean =
+        runCatching { api()?.makeDirs(path) == true }.getOrDefault(false)
+
+    fun delete(path: String): Boolean =
+        runCatching { api()?.delete(path) == true }.getOrDefault(false)
+
+    fun rename(from: String, to: String): Boolean =
+        runCatching { api()?.rename(from, to) == true }.getOrDefault(false)
+
+    fun exists(path: String): Boolean =
+        runCatching { api()?.exists(path) == true }.getOrDefault(false)
+
     // ------------------------------------------------------------------ binding
 
     private const val REQUEST_CODE = 7711
     private const val BIND_TIMEOUT_MS = 15000L
     private const val RETRY_DELAY_MS = 30000L
-    private const val SERVICE_VERSION = 2
+    private const val SERVICE_VERSION = 3
 
     @Volatile
     private var service: IShellService? = null
@@ -121,6 +159,7 @@ object ShizukuShell {
 
     /** One-line report used by Settings > "Test shell access". */
     fun probe(context: Context): String {
+        install(context)
         if (!available()) return "Shizuku is not running"
         val version = runCatching { Shizuku.getVersion() }.getOrDefault(-1)
         if (!granted()) return "Shizuku v$version is running, API permission not granted"
@@ -128,10 +167,27 @@ object ShizukuShell {
             ?: return "Shizuku v$version, permission OK, user service failed (${lastError ?: "unknown"})"
         val dir = File(android.os.Environment.getExternalStorageDirectory(), "Android/data")
         val count = runCatching { api.list(dir.absolutePath)?.size ?: -1 }.getOrDefault(-1)
+        val write = probeWrite(dir)
         return if (count < 0) {
             "Shizuku v$version, service OK, shell could not list Android/data"
         } else {
-            "Shizuku v$version, service OK, Android/data has $count item(s)"
+            "Shizuku v$version, service OK, Android/data has $count item(s), write $write"
+        }
+    }
+
+    /** Round-trips a throwaway file through the shell so the report covers writes too. */
+    private fun probeWrite(dir: File): String {
+        val probe = File(dir, ".openz-write-probe")
+        return try {
+            openWrite(probe.absolutePath)?.use { out ->
+                out.write("openz".toByteArray())
+                out.flush()
+            } ?: return "failed (no descriptor)"
+            if (!probe.delete()) delete(probe.absolutePath)
+            "OK"
+        } catch (e: Exception) {
+            delete(probe.absolutePath)
+            "failed (${e.message ?: e.javaClass.simpleName})"
         }
     }
 

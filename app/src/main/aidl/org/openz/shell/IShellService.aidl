@@ -16,4 +16,19 @@ interface IShellService {
 
     /** Read-only descriptor for [path], or null when the shell cannot open it. */
     ParcelFileDescriptor openRead(String path) = 2;
+
+    /** Write descriptor for [path]; the shell creates missing parent directories. */
+    ParcelFileDescriptor openWrite(String path, boolean append) = 3;
+
+    /** Recursive mkdir. */
+    boolean makeDirs(String path) = 4;
+
+    /** Recursive delete of a file or directory. */
+    boolean delete(String path) = 5;
+
+    /** Renames within the same file system. */
+    boolean rename(String from, String to) = 6;
+
+    /** Existence check, the only way the app can probe protected paths. */
+    boolean exists(String path) = 7;
 }

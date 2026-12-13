@@ -224,12 +224,14 @@ fun CompressDialog(
                     }
                 }
                 Text(
-                    "7Z and RAR creation are not available in this build.",
+                    "RAR/RAR5 can be opened and extracted, but not created. 7Z is written without encryption.",
                     fontSize = 10.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
-                DialogField(password, "Password (optional)", { password = it }, isPassword = true)
+                if (format.encryptable) {
+                    DialogField(password, "Password (optional)", { password = it }, isPassword = true)
+                }
                 Text(
                     "Compression level: ${level.roundToInt()}",
                     fontSize = 12.sp,
@@ -252,7 +254,14 @@ fun CompressDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(name, format, password.ifEmpty { null }, level.roundToInt()) },
+                onClick = {
+                    onConfirm(
+                        name,
+                        format,
+                        if (format.encryptable) password.ifEmpty { null } else null,
+                        level.roundToInt()
+                    )
+                },
                 enabled = name.isNotBlank()
             ) { Text("Create") }
         },

@@ -4,7 +4,8 @@ Arsip manager untuk Android dengan tampilan dan alur kerja bergaya ZArchiver,
 ditulis ulang dari nol sebagai perangkat lunak bebas (GPL-3.0).
 
 - Bahasa: Kotlin + Jetpack Compose (Material 3, tema gelap/AMOLED)
-- Mesin arsip: zip4j (ZIP/AES), Apache Commons Compress (TAR, 7Z, GZ/BZ2/XZ), junrar (RAR)
+- Mesin arsip: zip4j (ZIP/AES), Apache Commons Compress (TAR, 7Z, GZ/BZ2/XZ),
+  junrar (RAR4), libarchive (RAR5, baca saja)
 - `minSdk 26`, `targetSdk 35`
 - Build **hanya** lewat GitHub Actions — tidak perlu Android SDK di mesin lokal
 
@@ -69,12 +70,12 @@ Browser berkas:
 
 Arsip:
 
-- Buat: ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ
-- Ekstrak: ZIP, TAR (+gz/bz2/xz), 7Z, RAR, GZ, BZ2, XZ
+- Buat: ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ
+- Ekstrak: ZIP, TAR (+gz/bz2/xz), 7Z, RAR4, RAR5, GZ, BZ2, XZ
 - Ekstrak ke folder saat ini atau folder tujuan pilihan
 - Jelajah isi arsip, buka satu berkas (ekstrak ke cache lalu `ACTION_VIEW`)
 - Preview gambar di dalam arsip, video dibuka di pemutar bawaan
-- Kata sandi: ZIP (ZipCrypto/AES), 7Z, RAR
+- Kata sandi: ZIP (ZipCrypto/AES), 7Z, RAR4
 - AES-256 ZIP encryption (`Pro`), level kompresi 0–9, UTF-8 nama berkas
 - Proteksi zip-slip: setiap entry divalidasi sebelum menyentuh filesystem
 - Progres + tombol batal untuk setiap operasi (`viewModelScope` + `AtomicBoolean`)
@@ -82,9 +83,15 @@ Arsip:
 Privileged access (opsional, Shizuku):
 
 - Status dan tombol izin Shizuku ada di Settings, plus "Test shell access" yang
-  melaporkan versi Shizuku, hasil bind user service, dan jumlah isi `Android/data`
+  melaporkan versi Shizuku, hasil bind user service, jumlah isi `Android/data`,
+  dan hasil uji tulis
 - Membaca folder yang ditolak ke aplikasi biasa (`Android/data`, `Android/obb`, `/data`)
   lewat user service yang berjalan di proses shell/root
+- **Menulis balik** ke path tersebut: ekstrak arsip, salin/pindah, hapus, ganti nama,
+  buat folder, dan simpan hasil edit teks dikirim lewat user service (`openWrite`,
+  `makeDirs`, `delete`, `rename`, `exists`) ketika proses aplikasi ditolak
+- Arsip yang dikompres ke folder terproteksi dibangun di cache dulu, lalu disalin
+  ke tujuan lewat shell
 - User service di-bind lebih awal dan diberi jeda 15 detik, supaya proses pertama
   tidak gagal karena timeout saat Shizuku baru menyalakan service
 - Berkas yang tidak bisa dibuka langsung disalin ke cache dulu, lalu dibuka normal
@@ -100,6 +107,8 @@ Sejak 1.2.0 penampil dan editor teks menyatu di dalam aplikasi (aplikasi terpisa
 - Tombol **Edit** membuka editor penuh: find dengan penanda hasil, wrap/unwrap baris,
   ukuran font, deteksi BOM UTF-8/UTF-16, baca-saja untuk berkas > 2 MB
 - Simpan ke berkas asli atau "Save as…" ke `content://` lewat `ACTION_CREATE_DOCUMENT`
+- Berkas di folder terproteksi diedit dari salinan cache; setelah **Simpan** isinya
+  ditulis balik ke path asli lewat Shizuku
 - Tombol **Open with** tetap meneruskan berkas ke editor pihak ketiga bila diinginkan
 
 ## Plugin (pihak ketiga)
@@ -134,11 +143,13 @@ Cara pakai di OpenZ:
 
 Tidak ada klaim paritas 100%. Yang belum ada di build ini:
 
-- Membuat arsip **7Z** dan **RAR** (butuh binary 7-Zip; RAR memang read-only)
-- **RAR5** belum didukung junrar (RAR4 jalan)
+- Membuat arsip **RAR** (RAR memang read-only, dan membuatnya butuh binary RAR resmi)
+- Enkripsi saat **membuat 7Z** — arsip 7Z dibuat tanpa kata sandi; 7Z ber-kata-sandi
+  tetap bisa dibuka dan diekstrak
+- **RAR5 terenkripsi**: libarchive tidak bisa mendekripsi, jadi arsip seperti itu
+  harus diekstrak dengan aplikasi lain
 - Split/multi-volume archive saat membuat ZIP
 - Root access (superuser) penuh — Shizuku memberi akses level shell, bukan root
-- Menulis balik ke path sistem lewat Shizuku (yang tersedia: daftar, baca, salin ke cache)
 - Edit video di dalam arsip; video diekstrak dulu lalu dibuka pemutar eksternal
 - Plugin belum bisa menggambar UI di dalam OpenZ; kontraknya berupa command yang
   dipanggil dengan path, lalu plugin memakai `toast`/`openPath`/`openRead`/`cacheDir`
