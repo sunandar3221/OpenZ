@@ -148,8 +148,19 @@ data class Strings(
     val savePassword: String,
     val showPassword: String,
     val addPassword: String,
+    val selectSavedPassword: String,
     val clearAll: String,
-    val addFileToArchive: String
+    val addFileToArchive: String,
+    val onboardingSkip: String,
+    val onboardingNext: String,
+    val onboardingBack: String,
+    val onboardingStart: String,
+    val onboardingPage1Title: String,
+    val onboardingPage1Body: String,
+    val onboardingPage2Title: String,
+    val onboardingPage2Points: List<Pair<String, String>>,
+    val onboardingPage3Title: String,
+    val onboardingPage3LicenseNote: String
 )
 
 private val EN = Strings(
@@ -271,12 +282,28 @@ private val EN = Strings(
     themeDark = "Dark",
     themeAmoled = "AMOLED Black",
     savedPasswordsTitle = "Saved passwords",
-    savedPasswordsSub = { "$it password(s) stored for auto-unlock" },
+    savedPasswordsSub = { "$it saved password(s)" },
     savePassword = "Save password",
     showPassword = "Show password",
     addPassword = "Add password",
+    selectSavedPassword = "Choose saved password",
     clearAll = "Clear all",
-    addFileToArchive = "Add file to archive"
+    addFileToArchive = "Add file to archive",
+    onboardingSkip = "Skip",
+    onboardingNext = "Next",
+    onboardingBack = "Back",
+    onboardingStart = "Get Started",
+    onboardingPage1Title = "Welcome to OpenZ",
+    onboardingPage1Body = "OpenZ is a free and open-source archive manager built as an alternative to ZArchiver, with a clean interface and full transparency.",
+    onboardingPage2Title = "Why OpenZ?",
+    onboardingPage2Points = listOf(
+        "100% Open Source & Ad-Free" to "Licensed under GNU GPL v3.0 — inspect the code, no trackers, no ads.",
+        "Pro Features Included Free" to "Themes (Light, Dark, AMOLED), saved password picker, archive image thumbnails, and direct ZIP editing.",
+        "Deep Storage Access" to "Supports Shizuku for Android/data & obb, SAF virtual mounts, and automatic SD/USB detection.",
+        "Fast & Multi-Language" to "Instant async folder browsing and 5 built-in languages with auto system detection."
+    ),
+    onboardingPage3Title = "Project & License",
+    onboardingPage3LicenseNote = "Free to use, study, modify, and share. Any distributed modification must remain open source under the same GPL v3.0 license."
 )
 
 private val ID = Strings(
@@ -398,12 +425,28 @@ private val ID = Strings(
     themeDark = "Gelap",
     themeAmoled = "Hitam AMOLED",
     savedPasswordsTitle = "Kata sandi tersimpan",
-    savedPasswordsSub = { "$it kata sandi tersimpan untuk buka otomatis" },
+    savedPasswordsSub = { "$it kata sandi tersimpan" },
     savePassword = "Simpan kata sandi",
     showPassword = "Tampilkan kata sandi",
     addPassword = "Tambah kata sandi",
+    selectSavedPassword = "Pilih kata sandi tersimpan",
     clearAll = "Hapus semua",
-    addFileToArchive = "Tambah berkas ke arsip"
+    addFileToArchive = "Tambah berkas ke arsip",
+    onboardingSkip = "Lewati",
+    onboardingNext = "Lanjut",
+    onboardingBack = "Kembali",
+    onboardingStart = "Mulai",
+    onboardingPage1Title = "Selamat Datang di OpenZ",
+    onboardingPage1Body = "OpenZ adalah aplikasi pengelola arsip gratis dan open-source sebagai alternatif ZArchiver, dengan tampilan bersih dan transparan.",
+    onboardingPage2Title = "Keunggulan OpenZ",
+    onboardingPage2Points = listOf(
+        "100% Open Source & Tanpa Iklan" to "Berlisensi GNU GPL v3.0 — kode terbuka, bebas iklan, dan tanpa pelacak.",
+        "Fitur Pro Gratis" to "Tema lengkap (Terang, Gelap, AMOLED), pemilih kata sandi tersimpan, thumbnail gambar di arsip, dan edit ZIP langsung.",
+        "Akses Penyimpanan Lengkap" to "Mendukung Shizuku untuk Android/data & obb, mount SAF, serta deteksi otomatis SD Card & USB.",
+        "Cepat & 5 Bahasa" to "Buka folder besar secara instan dan mendukung 5 bahasa dengan deteksi otomatis sistem."
+    ),
+    onboardingPage3Title = "Proyek & Lisensi",
+    onboardingPage3LicenseNote = "Gratis digunakan, dipelajari, dimodifikasi, dan dibagikan. Setiap modifikasi yang didistribusikan harus tetap open source dengan lisensi GPL v3.0 yang sama."
 )
 
 private val JA = Strings(
@@ -525,12 +568,28 @@ private val JA = Strings(
     themeDark = "ダーク",
     themeAmoled = "AMOLED ブラック",
     savedPasswordsTitle = "保存済みパスワード",
-    savedPasswordsSub = { "$it 件のパスワードを保存中（自動解除用）" },
+    savedPasswordsSub = { "$it 件のパスワードを保存中" },
     savePassword = "パスワードを保存",
     showPassword = "パスワードを表示",
     addPassword = "パスワードを追加",
+    selectSavedPassword = "保存済みパスワードを選択",
     clearAll = "すべて削除",
-    addFileToArchive = "アーカイブにファイルを追加"
+    addFileToArchive = "アーカイブにファイルを追加",
+    onboardingSkip = "スキップ",
+    onboardingNext = "次へ",
+    onboardingBack = "戻る",
+    onboardingStart = "始める",
+    onboardingPage1Title = "OpenZ へようこそ",
+    onboardingPage1Body = "OpenZ は ZArchiver の代替として開発された、無料・オープンソースのアーカイブ管理アプリです。",
+    onboardingPage2Title = "OpenZ の特長",
+    onboardingPage2Points = listOf(
+        "100% オープンソース＆広告なし" to "GNU GPL v3.0 ライセンス。コードは公開されており、広告やトラッカーはありません。",
+        "Pro 相当の機能を無料で" to "ライト/ダーク/AMOLED テーマ、保存済みパスワード選択、アーカイブ内画像サムネイル、ZIP 直接編集に対応。",
+        "強力なストレージアクセス" to "Android/data・obb 向け Shizuku、SAF マウント、SD/USB 自動検出をサポート。",
+        "高速＆多言語対応" to "大量フォルダも高速に開き、システム言語自動検出付きの5言語に対応しています。"
+    ),
+    onboardingPage3Title = "プロジェクトとライセンス",
+    onboardingPage3LicenseNote = "自由に利用・閲覧・改変・共有できます。改変版を配布する場合は同じ GPL v3.0 ライセンスで公開する必要があります。"
 )
 
 private val KO = Strings(
@@ -652,12 +711,28 @@ private val KO = Strings(
     themeDark = "다크",
     themeAmoled = "AMOLED 블랙",
     savedPasswordsTitle = "저장된 비밀번호",
-    savedPasswordsSub = { "자동 잠금 해제용 비밀번호 ${it}개 저장됨" },
+    savedPasswordsSub = { "비밀번호 ${it}개 저장됨" },
     savePassword = "비밀번호 저장",
     showPassword = "비밀번호 표시",
     addPassword = "비밀번호 추가",
+    selectSavedPassword = "저장된 비밀번호 선택",
     clearAll = "모두 지우기",
-    addFileToArchive = "압축 파일에 파일 추가"
+    addFileToArchive = "압축 파일에 파일 추가",
+    onboardingSkip = "건너뛰기",
+    onboardingNext = "다음",
+    onboardingBack = "뒤로",
+    onboardingStart = "시작하기",
+    onboardingPage1Title = "OpenZ에 오신 것을 환영합니다",
+    onboardingPage1Body = "OpenZ는 ZArchiver의 무료 오픈 소스 대안으로 제작된 깔끔하고 투명한 압축 파일 관리자입니다.",
+    onboardingPage2Title = "OpenZ의 장점",
+    onboardingPage2Points = listOf(
+        "100% 오픈 소스 및 광고 없음" to "GNU GPL v3.0 라이선스 — 소스 코드 공개, 광고 및 추적기 없음.",
+        "Pro 기능 무료 제공" to "라이트/다크/AMOLED 테마, 저장된 비밀번호 선택기, 압축 내 이미지 미리보기, ZIP 직접 편집 지원.",
+        "강력한 저장소 접근" to "Android/data 및 obb용 Shizuku, SAF 마운트, SD/USB 자동 감지를 지원합니다.",
+        "빠른 속도 및 5개 언어" to "대용량 폴더도 즉시 열리며 시스템 언어 자동 감지와 5개 언어를 지원합니다."
+    ),
+    onboardingPage3Title = "프로젝트 및 라이선스",
+    onboardingPage3LicenseNote = "자유롭게 사용, 학습, 수정 및 공유할 수 있습니다. 수정본을 배포할 때는 동일한 GPL v3.0 라이선스로 공개해야 합니다."
 )
 
 private val ES = Strings(
@@ -779,12 +854,28 @@ private val ES = Strings(
     themeDark = "Oscuro",
     themeAmoled = "Negro AMOLED",
     savedPasswordsTitle = "Contraseñas guardadas",
-    savedPasswordsSub = { "$it contraseña(s) guardada(s) para desbloqueo automático" },
+    savedPasswordsSub = { "$it contraseña(s) guardada(s)" },
     savePassword = "Guardar contraseña",
     showPassword = "Mostrar contraseña",
     addPassword = "Añadir contraseña",
+    selectSavedPassword = "Elegir contraseña guardada",
     clearAll = "Borrar todo",
-    addFileToArchive = "Añadir archivo al archivo"
+    addFileToArchive = "Añadir archivo al archivo",
+    onboardingSkip = "Omitir",
+    onboardingNext = "Siguiente",
+    onboardingBack = "Atrás",
+    onboardingStart = "Comenzar",
+    onboardingPage1Title = "Bienvenido a OpenZ",
+    onboardingPage1Body = "OpenZ es un gestor de archivos comprimidos gratuito y de código abierto, creado como alternativa a ZArchiver.",
+    onboardingPage2Title = "¿Por qué OpenZ?",
+    onboardingPage2Points = listOf(
+        "100% Código Abierto y Sin Anuncios" to "Licencia GNU GPL v3.0: código transparente, sin rastreadores ni publicidad.",
+        "Funciones Pro Gratis" to "Temas Claro/Oscuro/AMOLED, selector de contraseñas guardadas, miniaturas en archivos y edición directa de ZIP.",
+        "Acceso Total al Almacenamiento" to "Compatible con Shizuku para Android/data y obb, montajes SAF y detección automática de SD/USB.",
+        "Rápido y Multilenguaje" to "Apertura instantánea de carpetas grandes y 5 idiomas con detección automática."
+    ),
+    onboardingPage3Title = "Proyecto y Licencia",
+    onboardingPage3LicenseNote = "Libre para usar, estudiar, modificar y compartir. Cualquier modificación distribuida debe mantenerse abierta bajo la misma licencia GPL v3.0."
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

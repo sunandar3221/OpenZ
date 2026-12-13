@@ -67,6 +67,25 @@ enum class ArchiveFormat(
             }
         }
 
+        private val KNOWN_EXTENSIONS = listOf(
+            ".tar.gz", ".tar.bz2", ".tar.xz",
+            ".tgz", ".tbz2", ".tbz", ".txz",
+            ".zip", ".7z", ".tar", ".rar", ".gz", ".bz2", ".xz"
+        )
+
+        /** Strips known archive extensions (including compound ones like `.tar.gz`). */
+        fun stripExtension(name: String): String {
+            var current = name
+            while (true) {
+                val lower = current.lowercase()
+                val match = KNOWN_EXTENSIONS.firstOrNull { lower.endsWith(it) } ?: break
+                val stripped = current.dropLast(match.length)
+                if (stripped.isEmpty()) break
+                current = stripped
+            }
+            return current
+        }
+
         /** Name used when the user has not typed an extension yet. */
         fun suggestedName(format: ArchiveFormat, base: String): String =
             if (base.lowercase().endsWith(".${format.extension}")) base else "$base.${format.extension}"

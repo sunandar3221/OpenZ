@@ -239,4 +239,15 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun stripExtensionHandlesCompoundAndSingleFormats() {
+        assertEquals("backup", ArchiveFormat.stripExtension("backup.tar.gz"))
+        assertEquals("backup", ArchiveFormat.stripExtension("backup.tar.bz2"))
+        assertEquals("backup", ArchiveFormat.stripExtension("backup.tar.xz"))
+        assertEquals("backup", ArchiveFormat.stripExtension("backup.7z"))
+        assertEquals("backup", ArchiveFormat.stripExtension("backup.zip"))
+        assertEquals("my.v2.app", ArchiveFormat.stripExtension("my.v2.app.tar.gz"))
+        assertEquals("my.v2.app.zip", ArchiveFormat.suggestedName(ArchiveFormat.ZIP, ArchiveFormat.stripExtension("my.v2.app.tar.gz")))
+    }
 }

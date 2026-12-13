@@ -324,6 +324,11 @@ private fun OpenZAppContent(
         activePopup = TopPopup.NONE
     }
 
+    if (!state.settings.onboardingDone) {
+        OnboardingScreen(onFinish = vm::completeOnboarding)
+        return
+    }
+
     if (!hasStorage) {
         MandatoryStoragePermissionScreen(
             onGrant = {
@@ -1073,6 +1078,7 @@ private fun OpenZAppContent(
     state.passwordPrompt?.let { purpose ->
         PasswordDialog(
             purpose = purpose,
+            savedPasswords = state.settings.savedPasswords.toList(),
             onDismiss = { vm.submitPassword(null, false) },
             onConfirm = { pw, save -> vm.submitPassword(pw, save) }
         )

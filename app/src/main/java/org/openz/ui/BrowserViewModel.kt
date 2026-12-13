@@ -572,32 +572,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 if (e !is PasswordRequiredException && e !is WrongPasswordException) throw e
-                var unlocked: List<org.openz.core.model.ArchiveNode>? = null
-                if (password == null) {
-                    for (savedPw in _ui.value.settings.savedPasswords) {
-                        val attempt = withContext(Dispatchers.IO) {
-                            runCatching {
-                                ArchiveService.open(file, format, savedPw, { d, c, t -> task.report(d, c, t) }, task.cancelled)
-                            }.getOrNull()
-                        }
-                        if (attempt != null) {
-                            unlocked = attempt
-                            usedPassword = savedPw
-                            break
-                        }
-                    }
+                pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
+                val prompt = if (e is WrongPasswordException) {
+                    "Wrong password — try again for $displayName"
+                } else {
+                    "Password for $displayName"
                 }
-                if (unlocked == null) {
-                    pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
-                    val prompt = if (e is WrongPasswordException) {
-                        "Wrong password — try again for $displayName"
-                    } else {
-                        "Password for $displayName"
-                    }
-                    _ui.update { it.copy(passwordPrompt = prompt) }
-                    return@startTask
-                }
-                unlocked
+                _ui.update { it.copy(passwordPrompt = prompt) }
+                return@startTask
             }
             val archive = ArchiveState(file, displayName, format, usedPassword, nodes, "", sourceDir)
             _ui.update {
@@ -644,33 +626,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             val err = result.exceptionOrNull()
             if (err is PasswordRequiredException || err is WrongPasswordException) {
-                var unlocked = false
-                if (explicitPassword == null && archive.password == null) {
-                    for (savedPw in _ui.value.settings.savedPasswords) {
-                        val attempt = withContext(Dispatchers.IO) {
-                            runCatching {
-                                ArchiveService.extractEntry(archive.file, archive.format, savedPw, entry.path, target)
-                            }.getOrDefault(false)
-                        }
-                        if (attempt && target.exists()) {
-                            unlocked = true
-                            usedPassword = savedPw
-                            break
-                        }
-                    }
+                pendingPasswordAction = { pw ->
+                    extractArchiveEntryWithPassword(archive, entry, cacheKind, taskLabel, pw, onReady)
                 }
-                if (!unlocked) {
-                    pendingPasswordAction = { pw ->
-                        extractArchiveEntryWithPassword(archive, entry, cacheKind, taskLabel, pw, onReady)
-                    }
-                    val prompt = if (err is WrongPasswordException) {
-                        "Wrong password — try again for ${entry.name}"
-                    } else {
-                        "Password for ${entry.name}"
-                    }
-                    _ui.update { it.copy(passwordPrompt = prompt) }
-                    return@startTask
+                val prompt = if (err is WrongPasswordException) {
+                    "Wrong password — try again for ${entry.name}"
+                } else {
+                    "Password for ${entry.name}"
                 }
+                _ui.update { it.copy(passwordPrompt = prompt) }
+                return@startTask
             } else if (err != null) {
                 message(err.message ?: "Cannot extract ${entry.name}")
                 return@startTask
@@ -1112,6 +1077,10 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         reload = false
     )
 
+    fun completeOnboarding() {
+        applySettings(_ui.value.settings.copy(onboardingDone = true), reload = false)
+    }
+
     fun addSavedPassword(pw: String) {
         if (pw.isEmpty()) return
         val updated = _ui.value.settings.savedPasswords + pw
@@ -1292,24 +1261,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                             { d, c, t -> task.report(d, c, t) }, task.cancelled)
                     }
                 }
-                val finalResult = if (result.exceptionOrNull() is PasswordRequiredException && password == null && archiveState?.password == null) {
-                    var unlocked: Result<List<String>>? = null
-                    for (savedPw in _ui.value.settings.savedPasswords) {
-                        val attempt = withContext(Dispatchers.IO) {
-                            runCatching {
-                                ArchiveService.extract(archive, format, savedPw, destDir,
-                                    { d, c, t -> task.report(d, c, t) }, task.cancelled)
-                            }
-                        }
-                        if (attempt.isSuccess) {
-                            unlocked = attempt
-                            break
-                        }
-                    }
-                    unlocked ?: result
-                } else {
-                    result
-                }
+                val finalResult = result
                 finalResult.onSuccess { errors += it }.onFailure { e ->
                     if (e is PasswordRequiredException || e is WrongPasswordException) {
                         if (e is WrongPasswordException) message("Wrong password")
@@ -1330,7 +1282,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val archive = state.archive
         val dest = if (archive != null) {
             val base = archive.sourceDir ?: File("/")
-            File(base, archive.name.substringBeforeLast('.', archive.name))
+            File(base, ArchiveFormat.stripExtension(archive.name))
         } else {
             File(state.dir)
         }
@@ -1346,7 +1298,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun extractEntryToSubfolder(entry: FsEntry) {
         val format = entry.format ?: return
         val base = File(_ui.value.dir)
-        val destDir = File(base, entry.name.substringBeforeLast('.', entry.name))
+        val destDir = File(base, ArchiveFormat.stripExtension(entry.name))
         extractSingleArchive(entry.toFile(), format, destDir)
     }
 
@@ -1367,24 +1319,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                         { d, c, t -> task.report(d, c, t) }, task.cancelled)
                 }
             }
-            val finalResult = if (result.exceptionOrNull() is PasswordRequiredException && password == null) {
-                var unlocked: Result<List<String>>? = null
-                for (savedPw in _ui.value.settings.savedPasswords) {
-                    val attempt = withContext(Dispatchers.IO) {
-                        runCatching {
-                            ArchiveService.extract(archive, format, savedPw, destDir,
-                                { d, c, t -> task.report(d, c, t) }, task.cancelled)
-                        }
-                    }
-                    if (attempt.isSuccess) {
-                        unlocked = attempt
-                        break
-                    }
-                }
-                unlocked ?: result
-            } else {
-                result
-            }
+            val finalResult = result
             finalResult.onSuccess { errors ->
                 message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
             }.onFailure { e ->

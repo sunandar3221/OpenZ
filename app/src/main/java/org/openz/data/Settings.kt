@@ -18,7 +18,8 @@ data class Settings(
     val viewMode: ViewMode = ViewMode.DETAILED,
     val language: String = "auto",
     val favorites: Set<String> = emptySet(),
-    val savedPasswords: Set<String> = emptySet()
+    val savedPasswords: Set<String> = emptySet(),
+    val onboardingDone: Boolean = false
 ) {
     companion object {
         // sortBy and ascending always reset to default on app restart.
@@ -43,7 +44,8 @@ data class Settings(
                 viewMode = runCatching { ViewMode.valueOf(p.getString("viewMode", "DETAILED")!!) }.getOrDefault(ViewMode.DETAILED),
                 language = p.getString("language", "auto") ?: "auto",
                 favorites = p.getStringSet("favorites", emptySet())?.toSet() ?: emptySet(),
-                savedPasswords = p.getStringSet("saved_passwords", emptySet())?.toSet() ?: emptySet()
+                savedPasswords = p.getStringSet("saved_passwords", emptySet())?.toSet() ?: emptySet(),
+                onboardingDone = p.getBoolean("onboarding_done", false)
             )
         }
     }
@@ -59,6 +61,7 @@ data class Settings(
             .putString("language", language)
             .putStringSet("favorites", favorites)
             .putStringSet("saved_passwords", savedPasswords)
+            .putBoolean("onboarding_done", onboardingDone)
             .apply()
     }
 }

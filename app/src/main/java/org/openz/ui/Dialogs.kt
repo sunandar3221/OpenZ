@@ -439,7 +439,7 @@ fun CompressDialog(
                                     text = { Text(option.label) },
                                     onClick = {
                                         formatMenu = false
-                                        val base = name.substringBeforeLast('.', name)
+                                        val base = ArchiveFormat.stripExtension(name)
                                         name = ArchiveFormat.suggestedName(option, base)
                                         format = option
                                         if (!option.encryptable) useEncryption = false
@@ -807,11 +807,17 @@ fun StoragesDialog(roots: List<File>, onDismiss: () -> Unit, onSelect: (File) ->
 }
 
 @Composable
-fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String, Boolean) -> Unit) {
+fun PasswordDialog(
+    purpose: String,
+    savedPasswords: List<String> = emptyList(),
+    onDismiss: () -> Unit,
+    onConfirm: (String, Boolean) -> Unit
+) {
     val s = LocalStrings.current
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var save by remember { mutableStateOf(false) }
+    var savedMenu by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF1E1E24),
@@ -840,6 +846,40 @@ fun PasswordDialog(purpose: String, onDismiss: () -> Unit, onConfirm: (String, B
                         .padding(vertical = 4.dp)
                 )
                 Spacer(Modifier.height(6.dp))
+                if (savedPasswords.isNotEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { savedMenu = true }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = s.selectSavedPassword,
+                                fontSize = 13.5.sp,
+                                color = Color(0xFFB5B0EB),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDropDown,
+                                contentDescription = null,
+                                tint = Color(0xFFB5B0EB)
+                            )
+                        }
+                        DropdownMenu(expanded = savedMenu, onDismissRequest = { savedMenu = false }) {
+                            savedPasswords.forEach { savedPw ->
+                                DropdownMenuItem(
+                                    text = { Text(savedPw) },
+                                    onClick = {
+                                        password = savedPw
+                                        savedMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
