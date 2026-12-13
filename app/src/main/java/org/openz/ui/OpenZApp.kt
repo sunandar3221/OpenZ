@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -69,7 +70,9 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
@@ -79,6 +82,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -94,6 +98,7 @@ import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -232,6 +237,7 @@ private fun OpenZAppContent(
     var selectionActionsOpen by remember { mutableStateOf(false) }
     var fabMenuOpen by remember { mutableStateOf(false) }
     var contextEntry by remember { mutableStateOf<FsEntry?>(null) }
+    var tappedFile by remember { mutableStateOf<FsEntry?>(null) }
     var allFiles by remember { mutableStateOf(FileOps.hasAllFilesAccess()) }
 
     val inMultiSelect = selectionMode != SelectionMode.NONE || state.selected.isNotEmpty()
@@ -267,7 +273,7 @@ private fun OpenZAppContent(
         }
     }
 
-    val canGoBack = dialog != null || contextEntry != null || selectionActionsOpen ||
+    val canGoBack = dialog != null || contextEntry != null || tappedFile != null || selectionActionsOpen ||
         activePopup != TopPopup.NONE || fabMenuOpen || textView != null || settingsOpen ||
         searching || inMultiSelect || state.inArchive || File(state.dir).parentFile != null
 
@@ -275,6 +281,7 @@ private fun OpenZAppContent(
         when {
             dialog != null -> dialog = null
             contextEntry != null -> contextEntry = null
+            tappedFile != null -> tappedFile = null
             selectionActionsOpen -> selectionActionsOpen = false
             activePopup != TopPopup.NONE -> activePopup = TopPopup.NONE
             fabMenuOpen -> fabMenuOpen = false
@@ -374,6 +381,9 @@ private fun OpenZAppContent(
                         onDeselectAll = {
                             activePopup = TopPopup.NONE
                             vm.clearSelection()
+                            if (selectionMode == SelectionMode.ICON_ONLY) {
+                                selectionMode = SelectionMode.NONE
+                            }
                         },
                         onBatchActions = {
                             activePopup = TopPopup.NONE
@@ -545,6 +555,7 @@ private fun OpenZAppContent(
                 .padding(padding)
                 .fillMaxSize()
         ) {
+            val pullState = rememberPullToRefreshState()
             Column(modifier = Modifier.fillMaxSize()) {
                 if (!allFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     PermissionBanner(
@@ -552,7 +563,7 @@ private fun OpenZAppContent(
                         onDismiss = { allFiles = true }
                     )
                 }
-                if (!inMultiSelect && !searching && !state.inArchive) {
+                AnimatedVisibility(visible = !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.02f || state.loading)) {
                     StorageInfoStrip(
                         dir = File(state.dir),
                         itemCount = filteredEntries.size
@@ -560,17 +571,26 @@ private fun OpenZAppContent(
                 }
                 state.clipboard?.let { ClipboardBar(it, onClear = vm::clearClipboard) }
 
-                val pullState = rememberPullToRefreshState()
                 val onItemIconClick: (FsEntry) -> Unit = { entry ->
                     if (selectionMode == SelectionMode.NONE) {
                         selectionMode = SelectionMode.ICON_ONLY
+                        vm.toggleSelect(entry.name)
+                    } else if (selectionMode == SelectionMode.ICON_ONLY &&
+                        state.selected.size == 1 &&
+                        entry.name in state.selected
+                    ) {
+                        vm.toggleSelect(entry.name)
+                        selectionMode = SelectionMode.NONE
+                    } else {
+                        vm.toggleSelect(entry.name)
                     }
-                    vm.toggleSelect(entry.name)
                 }
                 val onItemRowClick: (FsEntry) -> Unit = { entry ->
                     when (selectionMode) {
                         SelectionMode.FULL_ROW -> vm.toggleSelect(entry.name)
-                        SelectionMode.ICON_ONLY, SelectionMode.NONE -> vm.click(entry)
+                        SelectionMode.ICON_ONLY, SelectionMode.NONE -> {
+                            if (entry.isDirectory) vm.click(entry) else tappedFile = entry
+                        }
                     }
                 }
                 val onItemLongClick: (FsEntry) -> Unit = { entry ->
@@ -766,6 +786,59 @@ private fun OpenZAppContent(
             onInfo = {
                 selectionActionsOpen = false
                 state.selection.firstOrNull()?.let { dialog = AppDialog.Properties(it) }
+            }
+        )
+    }
+
+    // File Tap Action Bottom Sheet (Screenshot 1 & 2 of file dan apk.7z)
+    tappedFile?.let { entry ->
+        FileTapBottomSheet(
+            entry = entry,
+            inArchive = state.inArchive,
+            onDismiss = { tappedFile = null },
+            onInstall = {
+                tappedFile = null
+                vm.installPackage(entry)
+            },
+            onViewOrOpen = {
+                tappedFile = null
+                vm.click(entry)
+            },
+            onEditText = {
+                tappedFile = null
+                vm.editText(entry.toFile())
+            },
+            onExtractHere = {
+                tappedFile = null
+                vm.extractEntryHere(entry)
+            },
+            onExtractToSubfolder = {
+                tappedFile = null
+                vm.extractEntryToSubfolder(entry)
+            },
+            onExtract = {
+                tappedFile = null
+                vm.clearSelection()
+                vm.toggleSelect(entry.name)
+                dialog = AppDialog.Extract
+            },
+            onCompressZip = {
+                tappedFile = null
+                vm.quickCompress(entry, ArchiveFormat.ZIP)
+            },
+            onCompress7z = {
+                tappedFile = null
+                vm.quickCompress(entry, ArchiveFormat.SEVEN_ZIP)
+            },
+            onCompress = {
+                tappedFile = null
+                vm.clearSelection()
+                vm.toggleSelect(entry.name)
+                dialog = AppDialog.Compress
+            },
+            onInfo = {
+                tappedFile = null
+                dialog = AppDialog.Properties(entry)
             }
         )
     }
@@ -1421,6 +1494,109 @@ private fun FabMenuRow(icon: ImageVector, label: String, onClick: () -> Unit) {
         Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Text(label, color = Color(0xFFF0F0F4), fontSize = 14.5.sp)
+    }
+}
+
+@Composable
+private fun FileTapBottomSheet(
+    entry: FsEntry,
+    inArchive: Boolean,
+    onDismiss: () -> Unit,
+    onInstall: () -> Unit,
+    onViewOrOpen: () -> Unit,
+    onEditText: () -> Unit,
+    onExtractHere: () -> Unit,
+    onExtractToSubfolder: () -> Unit,
+    onExtract: () -> Unit,
+    onCompressZip: () -> Unit,
+    onCompress7z: () -> Unit,
+    onCompress: () -> Unit,
+    onInfo: () -> Unit
+) {
+    val s = LocalStrings.current
+    val ext = entry.name.substringAfterLast('.', "").lowercase()
+    val isPackage = !inArchive && ext in setOf("apk", "xapk", "apks", "apkm")
+    val isArchive = !inArchive && entry.format != null && !isPackage
+    val baseName = entry.name.substringBeforeLast('.', entry.name)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.6f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .zIndex(20f)
+    ) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {},
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            color = Color(0xFF1E1E22)
+        ) {
+            Column(modifier = Modifier.padding(bottom = 12.dp)) {
+                Text(
+                    text = entry.name,
+                    fontSize = 19.sp,
+                    color = Color(0xFFF0F0F2),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
+                )
+                HorizontalDivider(thickness = 1.dp, color = Color(0xFF3A3A44))
+
+                when {
+                    isPackage -> {
+                        SheetActionRow(Icons.Outlined.OpenInNew, s.install, onInstall)
+                        SheetActionRow(Icons.Filled.Visibility, s.view, onViewOrOpen)
+                        SheetActionRow(Icons.Filled.FileUpload, s.extractHere, onExtractHere)
+                        SheetActionRow(Icons.Filled.FileUpload, s.extractToFolder(baseName), onExtractToSubfolder)
+                        SheetActionRow(Icons.Filled.FileUpload, s.extract, onExtract)
+                        SheetActionRow(Icons.Filled.FileDownload, s.compressToZip, onCompressZip)
+                        SheetActionRow(Icons.Filled.FileDownload, s.compressTo7z, onCompress7z)
+                        SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
+                    }
+                    isArchive -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .clickable(onClick = onViewOrOpen)
+                                .padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = Color(0xFFF2F2F5), modifier = Modifier.size(24.dp))
+                            Spacer(Modifier.width(20.dp))
+                            Text(s.view, fontSize = 16.sp, color = Color(0xFFF0F0F2), modifier = Modifier.weight(1f))
+                            Icon(Icons.Filled.NorthEast, contentDescription = null, tint = Color(0xFFF2F2F5), modifier = Modifier.size(22.dp))
+                        }
+                        SheetActionRow(Icons.Filled.FileUpload, s.extractHere, onExtractHere)
+                        SheetActionRow(Icons.Filled.FileUpload, s.extractToFolder(baseName), onExtractToSubfolder)
+                        SheetActionRow(Icons.Filled.FileUpload, s.extract, onExtract)
+                        SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
+                    }
+                    else -> {
+                        SheetActionRow(Icons.Outlined.OpenInNew, s.open, onViewOrOpen)
+                        if (entry.kind == EntryKind.TEXT && !inArchive) {
+                            SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
+                        }
+                        if (!inArchive) {
+                            SheetActionRow(Icons.Filled.FileDownload, s.compressToZip, onCompressZip)
+                            SheetActionRow(Icons.Filled.FileDownload, s.compressTo7z, onCompress7z)
+                            SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
+                        }
+                        SheetActionRow(Icons.Filled.Info, s.information, onInfo)
+                    }
+                }
+            }
+        }
     }
 }
 

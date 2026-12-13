@@ -151,6 +151,16 @@ fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp) {
                     )
                 }
             }
+            ext in setOf("xapk", "apks", "apkm") -> {
+                DogEarDocIcon(
+                    size = size,
+                    bodyColor = Color(0xFF3DDC84),
+                    foldColor = Color(0xFF28B463),
+                    ribbonColor = Color(0xFF1E8449),
+                    ribbonText = ext.uppercase(),
+                    centerIcon = Icons.Filled.Android
+                )
+            }
             entry.kind == EntryKind.ARCHIVE -> {
                 ArchiveDocIcon(size = size, format = entry.format, ext = ext)
             }

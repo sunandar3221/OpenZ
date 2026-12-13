@@ -111,7 +111,12 @@ data class Strings(
     val filterDocuments: String,
     val selectAll: String,
     val invertSelection: String,
-    val deselectAll: String
+    val deselectAll: String,
+    val install: String,
+    val extractToFolder: (String) -> String,
+    val compressToZip: String,
+    val compressTo7z: String,
+    val editText: String
 )
 
 private val EN = Strings(
@@ -200,7 +205,12 @@ private val EN = Strings(
     filterDocuments = "Documents",
     selectAll = "Select all",
     invertSelection = "Invert selection",
-    deselectAll = "Deselect all"
+    deselectAll = "Deselect all",
+    install = "Install",
+    extractToFolder = { "Extract to ./$it/" },
+    compressToZip = "Compress to *.zip",
+    compressTo7z = "Compress to *.7z",
+    editText = "Edit text"
 )
 
 private val ID = Strings(
@@ -289,7 +299,12 @@ private val ID = Strings(
     filterDocuments = "Dokumen",
     selectAll = "Pilih semua",
     invertSelection = "Balikkan pilihan",
-    deselectAll = "Hapus pilihan"
+    deselectAll = "Hapus pilihan",
+    install = "Instal",
+    extractToFolder = { "Ekstrak ke ./$it/" },
+    compressToZip = "Kompres ke *.zip",
+    compressTo7z = "Kompres ke *.7z",
+    editText = "Edit teks"
 )
 
 private val JA = Strings(
@@ -378,7 +393,12 @@ private val JA = Strings(
     filterDocuments = "ドキュメント",
     selectAll = "すべて選択",
     invertSelection = "選択を反転",
-    deselectAll = "選択を解除"
+    deselectAll = "選択を解除",
+    install = "インストール",
+    extractToFolder = { "./$it/ に展開" },
+    compressToZip = "*.zip に圧縮",
+    compressTo7z = "*.7z に圧縮",
+    editText = "テキストを編集"
 )
 
 private val KO = Strings(
@@ -467,7 +487,12 @@ private val KO = Strings(
     filterDocuments = "문서",
     selectAll = "모두 선택",
     invertSelection = "선택 반전",
-    deselectAll = "선택 해제"
+    deselectAll = "선택 해제",
+    install = "설치",
+    extractToFolder = { "./$it/에 압축 풀기" },
+    compressToZip = "*.zip으로 압축",
+    compressTo7z = "*.7z로 압축",
+    editText = "텍스트 편집"
 )
 
 private val ES = Strings(
@@ -556,7 +581,12 @@ private val ES = Strings(
     filterDocuments = "Documentos",
     selectAll = "Seleccionar todo",
     invertSelection = "Invertir selección",
-    deselectAll = "Deseleccionar todo"
+    deselectAll = "Deseleccionar todo",
+    install = "Instalar",
+    extractToFolder = { "Extraer en ./$it/" },
+    compressToZip = "Comprimir en *.zip",
+    compressTo7z = "Comprimir en *.7z",
+    editText = "Editar texto"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

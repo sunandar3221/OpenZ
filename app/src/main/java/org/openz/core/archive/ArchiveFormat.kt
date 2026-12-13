@@ -56,6 +56,7 @@ enum class ArchiveFormat(
                 n.endsWith(".tar.xz") || n.endsWith(".txz") -> TAR_XZ
                 n.endsWith(".tar") -> TAR
                 n.endsWith(".zip") || n.endsWith(".jar") || n.endsWith(".apk") ||
+                    n.endsWith(".xapk") || n.endsWith(".apks") || n.endsWith(".apkm") ||
                     n.endsWith(".epub") || n.endsWith(".cbz") || n.endsWith(".xpi") -> ZIP
                 n.endsWith(".7z") -> SEVEN_ZIP
                 n.endsWith(".rar") || n.endsWith(".r00") -> RAR

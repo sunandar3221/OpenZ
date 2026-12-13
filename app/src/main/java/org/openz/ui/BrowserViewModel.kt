@@ -1,9 +1,14 @@
 package org.openz.ui
 
 import android.app.Application
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
@@ -838,6 +843,163 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             File(state.dir)
         }
         extractTo(dest, password)
+    }
+
+    fun extractEntryHere(entry: FsEntry) {
+        val format = entry.format ?: return
+        val destDir = File(_ui.value.dir)
+        extractSingleArchive(entry.toFile(), format, destDir)
+    }
+
+    fun extractEntryToSubfolder(entry: FsEntry) {
+        val format = entry.format ?: return
+        val base = File(_ui.value.dir)
+        val destDir = File(base, entry.name.substringBeforeLast('.', entry.name))
+        extractSingleArchive(entry.toFile(), format, destDir)
+    }
+
+    private fun extractSingleArchive(target: File, format: ArchiveFormat, destDir: File) {
+        startTask("Extracting ${target.name}") { task ->
+            val archive = if (target.canRead()) {
+                target
+            } else {
+                withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, target) }
+            }
+            if (archive == null) {
+                message("${target.name}: cannot read")
+                return@startTask
+            }
+            val errors = withContext(Dispatchers.IO) {
+                ArchiveService.extract(archive, format, null, destDir,
+                    { d, c, t -> task.report(d, c, t) }, task.cancelled)
+            }
+            message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
+        }
+    }
+
+    fun quickCompress(entry: FsEntry, format: ArchiveFormat) {
+        val dir = File(_ui.value.dir)
+        val base = entry.name.substringBeforeLast('.', entry.name)
+        val fileName = ArchiveFormat.suggestedName(format, base)
+        val dest = File(dir, fileName)
+        if (WriteAccess.exists(dest)) {
+            message("$fileName already exists")
+            return
+        }
+        val level = _ui.value.settings.compressionLevel
+        startTask("Compressing to $fileName") { task ->
+            withContext(Dispatchers.IO) {
+                ArchiveService.create(
+                    listOf(entry.toFile()), dest, format, null, level,
+                    { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                    scratchDir = File(context.cacheDir, "compress")
+                )
+            }
+            message(if (task.cancelled.get()) "Cancelled" else "Created $fileName")
+        }
+    }
+
+    fun installPackage(entry: FsEntry) {
+        val ext = entry.name.substringAfterLast('.', "").lowercase()
+        if (ext == "apk") {
+            withReadable(entry.toFile()) { readable ->
+                val uri = runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readable)
+                }.getOrNull()
+                if (uri == null) {
+                    message("Cannot share ${readable.name}")
+                    return@withReadable
+                }
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (!startSafely(intent)) {
+                    message("Cannot launch package installer")
+                }
+            }
+            return
+        }
+        startTask("Installing ${entry.name}", indeterminate = true) { task ->
+            withReadable(entry.toFile()) { readable ->
+                viewModelScope.launch {
+                    val err = withContext(Dispatchers.IO) {
+                        installSplitBundle(readable)
+                    }
+                    if (err != null) message(err)
+                }
+            }
+        }
+    }
+
+    private fun installSplitBundle(bundle: File): String? {
+        val tempDir = File(context.cacheDir, "install/${System.currentTimeMillis()}").apply { mkdirs() }
+        return try {
+            val errors = ArchiveService.extract(
+                bundle, ArchiveFormat.ZIP, null, tempDir,
+                { _, _, _ -> }, AtomicBoolean(false)
+            )
+            if (errors.isNotEmpty()) return errors.first()
+            val apks = tempDir.walkTopDown().filter { it.isFile && it.extension.equals("apk", true) }.toList()
+            if (apks.isEmpty()) return "No APK found inside ${bundle.name}"
+
+            // Copy any OBBs if present
+            val obbRoot = File(tempDir, "Android/obb")
+            if (obbRoot.isDirectory) {
+                val targetObb = File(FileOps.defaultDir(), "Android/obb")
+                obbRoot.listFiles()?.forEach { pkgDir ->
+                    if (pkgDir.isDirectory) {
+                        FileOps.copyOrMove(listOf(pkgDir), targetObb, false, { _, _, _ -> }, AtomicBoolean(false))
+                    }
+                }
+            }
+
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            val sessionId = installer.createSession(params)
+            val session = installer.openSession(sessionId)
+            session.use { s ->
+                apks.forEachIndexed { idx, apk ->
+                    s.openWrite("split_$idx.apk", 0, apk.length()).use { out ->
+                        apk.inputStream().use { it.copyTo(out) }
+                        s.fsync(out)
+                    }
+                }
+                val action = "org.openz.INSTALL_RESULT_${System.currentTimeMillis()}"
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context, intent: Intent) {
+                        runCatching { context.unregisterReceiver(this) }
+                        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                            @Suppress("DEPRECATION")
+                            val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                            confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (confirm != null) startSafely(confirm)
+                        } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                            message("Installed ${bundle.name}")
+                        } else {
+                            val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Install failed"
+                            message(msg)
+                        }
+                    }
+                }
+                val filter = IntentFilter(action)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    context.registerReceiver(receiver, filter)
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pi = PendingIntent.getBroadcast(context, sessionId, Intent(action), flags)
+                s.commit(pi.intentSender)
+            }
+            null
+        } catch (e: Exception) {
+            e.message ?: "Install failed"
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     fun submitPassword(password: String?) {
