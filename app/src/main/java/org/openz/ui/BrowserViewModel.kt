@@ -65,7 +65,14 @@ data class ArchiveState(
 }
 
 @Immutable
-data class Clipboard(val files: List<File>, val move: Boolean, val sourceDir: String)
+data class Clipboard(
+    val files: List<File>,
+    val move: Boolean,
+    val sourceDir: String,
+    val safItems: List<Pair<String, Uri>> = emptyList()
+)
+
+enum class FileConflictAction { OVERWRITE, KEEP_BOTH, CANCEL }
 
 @Immutable
 data class ProgressState(
@@ -92,7 +99,8 @@ data class BrowserUiState(
     val passwordPrompt: String? = null,
     val shizukuAvailable: Boolean = false,
     val shizukuGranted: Boolean = false,
-    val safStack: List<Pair<String, String>> = emptyList()
+    val safStack: List<Pair<String, String>> = emptyList(),
+    val fileConflictPrompt: String? = null
 ) {
     val inArchive: Boolean get() = archive != null
     val inSaf: Boolean get() = safStack.isNotEmpty() && archive == null
@@ -117,7 +125,9 @@ data class TextViewState(
     /** Set when [file] is a cache copy of a protected file; saves are pushed back here. */
     val origin: File? = null,
     /** Set when [file] was extracted from a writable ZIP archive; saves update the archive. */
-    val archiveEntry: Pair<ArchiveState, String>? = null
+    val archiveEntry: Pair<ArchiveState, String>? = null,
+    /** Set when [file] was opened from a SAF mount; saves write back to this URI. */
+    val safUri: Uri? = null
 )
 
 class BrowserViewModel(app: Application) : AndroidViewModel(app) {
@@ -149,6 +159,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private var editorOrigin: File? = null
     /** Open ZIP archive + entry path when editing a file inside an archive. */
     private var editorArchiveTarget: Pair<ArchiveState, String>? = null
+    /** SAF document URI when editing a file inside a SAF mount. */
+    private var editorSafUri: Uri? = null
 
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
     val plugins = _plugins.asStateFlow()
@@ -514,8 +526,15 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 load()
             } else {
                 viewModelScope.launch {
-                    val cached = withContext(Dispatchers.IO) { SafStore.copyToCache(context, Uri.parse(entry.path), entry.name) }
-                    if (cached == null) message("Cannot read ${entry.name}") else dispatchFile(cached)
+                    val safUri = Uri.parse(entry.path)
+                    val cached = withContext(Dispatchers.IO) { SafStore.copyToCache(context, safUri, entry.name) }
+                    if (cached == null) {
+                        message("Cannot read ${entry.name}")
+                    } else if (EntryKind.of(entry.name, false) == EntryKind.TEXT) {
+                        openText(cached, safUri = safUri)
+                    } else {
+                        dispatchFile(cached)
+                    }
                 }
             }
             return
@@ -685,7 +704,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
      * Opens a text file in the built-in viewer. The editor and external apps stay one tap away,
      * so viewing text never depends on another APK being installed.
      */
-    fun openText(file: File, archiveEntry: Pair<ArchiveState, String>? = null) {
+    fun openText(
+        file: File,
+        archiveEntry: Pair<ArchiveState, String>? = null,
+        safUri: Uri? = null
+    ) {
         withReadable(file) { readable ->
             viewModelScope.launch {
                 val view = withContext(Dispatchers.IO) { readText(readable) }
@@ -695,7 +718,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     _textView.value = view.copy(
                         origin = if (readable == file) null else file,
-                        archiveEntry = archiveEntry
+                        archiveEntry = archiveEntry,
+                        safUri = safUri
                     )
                 }
             }
@@ -710,10 +734,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
      * Opens the built-in editor for [file]. [origin] is the real path when [file] is only a cache
      * copy, so a successful save can be written back through the shell.
      */
-    fun editText(file: File, origin: File? = null, archiveEntry: Pair<ArchiveState, String>? = null) {
+    fun editText(
+        file: File,
+        origin: File? = null,
+        archiveEntry: Pair<ArchiveState, String>? = null,
+        safUri: Uri? = null
+    ) {
         _textView.value = null
         editorOrigin = origin
         editorArchiveTarget = archiveEntry
+        editorSafUri = safUri
         _editor.value = file
     }
 
@@ -721,10 +751,24 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         _editor.value = null
         editorOrigin = null
         editorArchiveTarget = null
+        editorSafUri = null
     }
 
     /** The editor saved [saved]; copy it over the original protected file or update the open ZIP. */
     fun editorSaved(saved: File) {
+        val safUri = editorSafUri
+        if (safUri != null) {
+            viewModelScope.launch {
+                val ok = withContext(Dispatchers.IO) { SafStore.writeFile(context, safUri, saved) }
+                if (ok) {
+                    load()
+                    message("Saved ${saved.name}")
+                } else {
+                    message("Cannot write ${saved.name}")
+                }
+            }
+            return
+        }
         val archiveTarget = editorArchiveTarget
         if (archiveTarget != null) {
             val (archive, entryPath) = archiveTarget
@@ -941,18 +985,67 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newFile(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.contains('/')) {
+            message("Invalid file name")
+            return
+        }
         val state = _ui.value
         if (state.inSaf) {
             val parentUri = Uri.parse(state.safStack.last().second)
             startTask("Creating file", indeterminate = true) { _ ->
-                val ok = withContext(Dispatchers.IO) { SafStore.createFile(context, parentUri, name) }
-                message(if (ok) "File $name created" else "Cannot create file")
+                val exists = withContext(Dispatchers.IO) { SafStore.findChild(context, parentUri, trimmed) != null }
+                if (exists) {
+                    _ui.update { it.copy(fileConflictPrompt = trimmed) }
+                    return@startTask
+                }
+                val created = withContext(Dispatchers.IO) { SafStore.createFile(context, parentUri, trimmed) }
+                message(if (created != null) "File $created created" else "Cannot create file")
             }
             return
         }
         val dir = File(state.dir)
         startTask("Creating file", indeterminate = true) { _ ->
-            val created = withContext(Dispatchers.IO) { FileOps.createFile(dir, name) }
+            val exists = withContext(Dispatchers.IO) { WriteAccess.exists(File(dir, trimmed)) }
+            if (exists) {
+                _ui.update { it.copy(fileConflictPrompt = trimmed) }
+                return@startTask
+            }
+            val created = withContext(Dispatchers.IO) { FileOps.createFile(dir, trimmed) }
+            message("File ${created.name} created")
+        }
+    }
+
+    fun resolveFileConflict(action: FileConflictAction) {
+        val name = _ui.value.fileConflictPrompt ?: return
+        _ui.update { it.copy(fileConflictPrompt = null) }
+        if (action == FileConflictAction.CANCEL) return
+        val state = _ui.value
+        if (state.inSaf) {
+            val parentUri = Uri.parse(state.safStack.last().second)
+            startTask("Creating file", indeterminate = true) { _ ->
+                val created = withContext(Dispatchers.IO) {
+                    if (action == FileConflictAction.OVERWRITE) {
+                        SafStore.createFile(context, parentUri, name, overwrite = true)
+                    } else {
+                        val unique = FileOps.uniqueName(SafStore.existingNames(context, parentUri), name)
+                        SafStore.createFile(context, parentUri, unique, overwrite = false)
+                    }
+                }
+                message(if (created != null) "File $created created" else "Cannot create file")
+            }
+            return
+        }
+        val dir = File(state.dir)
+        startTask("Creating file", indeterminate = true) { _ ->
+            val created = withContext(Dispatchers.IO) {
+                if (action == FileConflictAction.OVERWRITE) {
+                    FileOps.createFile(dir, name, overwrite = true)
+                } else {
+                    val target = FileOps.uniqueChild(dir, name)
+                    FileOps.createFile(dir, target.name, overwrite = false)
+                }
+            }
             message("File ${created.name} created")
         }
     }
@@ -1022,6 +1115,18 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             message("Entries inside an archive are read-only")
             return
         }
+        if (state.inSaf) {
+            val safItems = state.selection.map { it.name to Uri.parse(it.path) }
+            if (safItems.isEmpty()) return
+            _ui.update {
+                it.copy(
+                    clipboard = Clipboard(emptyList(), move, state.safStack.last().second, safItems),
+                    selected = emptySet()
+                )
+            }
+            message(if (move) "Ready to move ${safItems.size} item(s)" else "Copied ${safItems.size} item(s)")
+            return
+        }
         val files = state.selection.map { it.toFile() }
         if (files.isEmpty()) return
         _ui.update {
@@ -1037,10 +1142,46 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             message("Cannot paste inside an archive")
             return
         }
+        if (state.inSaf) {
+            val destUri = Uri.parse(state.safStack.last().second)
+            startTask(if (clip.move) "Moving" else "Copying") { task ->
+                val errors = ArrayList<String>()
+                withContext(Dispatchers.IO) {
+                    for ((name, srcUri) in clip.safItems) {
+                        if (task.cancelled.get()) break
+                        val errs = SafStore.copySafToSaf(context, srcUri, name, destUri, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                        errors += errs
+                        if (clip.move && errs.isEmpty() && !SafStore.delete(context, srcUri)) errors += name
+                    }
+                    for (src in clip.files) {
+                        if (task.cancelled.get()) break
+                        val errs = SafStore.copyLocalToSaf(context, src, destUri, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                        errors += errs
+                        if (clip.move && errs.isEmpty() && !WriteAccess.delete(src)) errors += src.name
+                    }
+                }
+                if (errors.isEmpty()) {
+                    _ui.update { it.copy(clipboard = null) }
+                    message(if (clip.move) "Moved" else "Copied")
+                } else {
+                    message("${errors.size} item(s) failed")
+                }
+            }
+            return
+        }
         val dest = File(state.dir)
         startTask(if (clip.move) "Moving" else "Copying") { task ->
-            val errors = withContext(Dispatchers.IO) {
-                FileOps.copyOrMove(clip.files, dest, clip.move, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+            val errors = ArrayList<String>()
+            withContext(Dispatchers.IO) {
+                if (clip.files.isNotEmpty()) {
+                    errors += FileOps.copyOrMove(clip.files, dest, clip.move, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                }
+                for ((name, srcUri) in clip.safItems) {
+                    if (task.cancelled.get()) break
+                    val errs = SafStore.copySafToLocal(context, srcUri, name, dest, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                    errors += errs
+                    if (clip.move && errs.isEmpty() && !SafStore.delete(context, srcUri)) errors += name
+                }
             }
             if (errors.isEmpty()) {
                 _ui.update { it.copy(clipboard = null) }

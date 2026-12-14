@@ -1068,7 +1068,7 @@ private fun OpenZAppContent(
         TextViewerDialog(
             view = view,
             onDismiss = vm::closeText,
-            onEdit = { vm.editText(view.file, view.origin, view.archiveEntry) },
+            onEdit = { vm.editText(view.file, view.origin, view.archiveEntry, view.safUri) },
             onOpenWith = { vm.openTextExternally(view.file) }
         )
     }
@@ -1081,6 +1081,15 @@ private fun OpenZAppContent(
             savedPasswords = state.settings.savedPasswords.toList(),
             onDismiss = { vm.submitPassword(null, false) },
             onConfirm = { pw, save -> vm.submitPassword(pw, save) }
+        )
+    }
+
+    state.fileConflictPrompt?.let { conflictName ->
+        FileConflictDialog(
+            fileName = conflictName,
+            onOverwrite = { vm.resolveFileConflict(FileConflictAction.OVERWRITE) },
+            onKeepBoth = { vm.resolveFileConflict(FileConflictAction.KEEP_BOTH) },
+            onDismiss = { vm.resolveFileConflict(FileConflictAction.CANCEL) }
         )
     }
 

@@ -160,7 +160,12 @@ data class Strings(
     val onboardingPage2Title: String,
     val onboardingPage2Points: List<Pair<String, String>>,
     val onboardingPage3Title: String,
-    val onboardingPage3LicenseNote: String
+    val onboardingPage3LicenseNote: String,
+    val fileExistsTitle: String,
+    val fileExistsMessage: (String) -> String,
+    val overwrite: String,
+    val keepBoth: String,
+    val keepScreenOn: String
 )
 
 private val EN = Strings(
@@ -303,7 +308,12 @@ private val EN = Strings(
         "Fast & Multi-Language" to "Instant async folder browsing and 5 built-in languages with auto system detection."
     ),
     onboardingPage3Title = "Project & License",
-    onboardingPage3LicenseNote = "Free to use, study, modify, and share. Any distributed modification must remain open source under the same GPL v3.0 license."
+    onboardingPage3LicenseNote = "Free to use, study, modify, and share. Any distributed modification must remain open source under the same GPL v3.0 license.",
+    fileExistsTitle = "File already exists",
+    fileExistsMessage = { "\"$it\" already exists in this folder. What would you like to do?" },
+    overwrite = "Overwrite",
+    keepBoth = "Keep both",
+    keepScreenOn = "Keep screen on"
 )
 
 private val ID = Strings(
@@ -446,7 +456,12 @@ private val ID = Strings(
         "Cepat & 5 Bahasa" to "Buka folder besar secara instan dan mendukung 5 bahasa dengan deteksi otomatis sistem."
     ),
     onboardingPage3Title = "Proyek & Lisensi",
-    onboardingPage3LicenseNote = "Gratis digunakan, dipelajari, dimodifikasi, dan dibagikan. Setiap modifikasi yang didistribusikan harus tetap open source dengan lisensi GPL v3.0 yang sama."
+    onboardingPage3LicenseNote = "Gratis digunakan, dipelajari, dimodifikasi, dan dibagikan. Setiap modifikasi yang didistribusikan harus tetap open source dengan lisensi GPL v3.0 yang sama.",
+    fileExistsTitle = "File sudah ada",
+    fileExistsMessage = { "\"$it\" sudah ada di folder ini. Pilih tindakan:" },
+    overwrite = "Timpa",
+    keepBoth = "Bersebelahan",
+    keepScreenOn = "Biarkan layar tetap menyala"
 )
 
 private val JA = Strings(
@@ -589,7 +604,12 @@ private val JA = Strings(
         "高速＆多言語対応" to "大量フォルダも高速に開き、システム言語自動検出付きの5言語に対応しています。"
     ),
     onboardingPage3Title = "プロジェクトとライセンス",
-    onboardingPage3LicenseNote = "自由に利用・閲覧・改変・共有できます。改変版を配布する場合は同じ GPL v3.0 ライセンスで公開する必要があります。"
+    onboardingPage3LicenseNote = "自由に利用・閲覧・改変・共有できます。改変版を配布する場合は同じ GPL v3.0 ライセンスで公開する必要があります。",
+    fileExistsTitle = "ファイルが既に存在します",
+    fileExistsMessage = { "\"$it\" はこのフォルダに既に存在します。" },
+    overwrite = "上書き",
+    keepBoth = "両方保持",
+    keepScreenOn = "画面をオンに保つ"
 )
 
 private val KO = Strings(
@@ -732,7 +752,12 @@ private val KO = Strings(
         "빠른 속도 및 5개 언어" to "대용량 폴더도 즉시 열리며 시스템 언어 자동 감지와 5개 언어를 지원합니다."
     ),
     onboardingPage3Title = "프로젝트 및 라이선스",
-    onboardingPage3LicenseNote = "자유롭게 사용, 학습, 수정 및 공유할 수 있습니다. 수정본을 배포할 때는 동일한 GPL v3.0 라이선스로 공개해야 합니다."
+    onboardingPage3LicenseNote = "자유롭게 사용, 학습, 수정 및 공유할 수 있습니다. 수정본을 배포할 때는 동일한 GPL v3.0 라이선스로 공개해야 합니다.",
+    fileExistsTitle = "파일이 이미 존재합니다",
+    fileExistsMessage = { "\"$it\" 파일이 이 폴더에 이미 있습니다." },
+    overwrite = "덮어쓰기",
+    keepBoth = "둘 다 유지",
+    keepScreenOn = "화면 켜짐 유지"
 )
 
 private val ES = Strings(
@@ -875,7 +900,12 @@ private val ES = Strings(
         "Rápido y Multilenguaje" to "Apertura instantánea de carpetas grandes y 5 idiomas con detección automática."
     ),
     onboardingPage3Title = "Proyecto y Licencia",
-    onboardingPage3LicenseNote = "Libre para usar, estudiar, modificar y compartir. Cualquier modificación distribuida debe mantenerse abierta bajo la misma licencia GPL v3.0."
+    onboardingPage3LicenseNote = "Libre para usar, estudiar, modificar y compartir. Cualquier modificación distribuida debe mantenerse abierta bajo la misma licencia GPL v3.0.",
+    fileExistsTitle = "El archivo ya existe",
+    fileExistsMessage = { "\"$it\" ya existe en esta carpeta. ¿Qué deseas hacer?" },
+    overwrite = "Sobrescribir",
+    keepBoth = "Mantener ambos",
+    keepScreenOn = "Mantener pantalla encendida"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

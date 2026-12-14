@@ -250,4 +250,14 @@ class ArchiveServiceTest {
         assertEquals("my.v2.app", ArchiveFormat.stripExtension("my.v2.app.tar.gz"))
         assertEquals("my.v2.app.zip", ArchiveFormat.suggestedName(ArchiveFormat.ZIP, ArchiveFormat.stripExtension("my.v2.app.tar.gz")))
     }
+
+    @Test
+    fun numberedNameAndUniqueNamePreserveExtension() {
+        assertEquals("notes (1).txt", FileOps.numberedName("notes.txt", 1))
+        assertEquals("notes (2).txt", FileOps.numberedName("notes.txt", 2))
+        assertEquals("backup (1).tar.gz", FileOps.numberedName("backup.tar.gz", 1))
+        assertEquals("README (1)", FileOps.numberedName("README", 1))
+        val existing = setOf("Notes.txt", "notes (1).txt")
+        assertEquals("notes (2).txt", FileOps.uniqueName(existing, "notes.txt"))
+    }
 }

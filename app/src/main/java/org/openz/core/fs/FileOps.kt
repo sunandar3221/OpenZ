@@ -179,15 +179,36 @@ object FileOps {
         (total - avail).coerceAtLeast(0L) to total
     }.getOrNull()
 
+    fun splitNameExt(name: String): Pair<String, String> {
+        val stripped = ArchiveFormat.stripExtension(name)
+        if (stripped != name && stripped.isNotEmpty()) {
+            return stripped to name.substring(stripped.length)
+        }
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
+    }
+
+    fun numberedName(name: String, index: Int): String {
+        val (base, ext) = splitNameExt(name)
+        return "$base ($index)$ext"
+    }
+
+    fun uniqueName(existingNames: Set<String>, desired: String): String {
+        if (existingNames.none { it.equals(desired, ignoreCase = true) }) return desired
+        var i = 1
+        while (true) {
+            val candidate = numberedName(desired, i)
+            if (existingNames.none { it.equals(candidate, ignoreCase = true) }) return candidate
+            i++
+        }
+    }
+
     fun uniqueChild(dir: File, name: String): File {
         var candidate = File(dir, name)
         if (!WriteAccess.exists(candidate)) return candidate
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
         var i = 1
         while (WriteAccess.exists(candidate)) {
-            candidate = File(dir, "$base ($i)$ext")
+            candidate = File(dir, numberedName(name, i))
             i++
         }
         return candidate
@@ -259,12 +280,12 @@ object FileOps {
         return dir
     }
 
-    fun createFile(parent: File, name: String): File {
+    fun createFile(parent: File, name: String, overwrite: Boolean = false): File {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "Name is empty" }
         require(!trimmed.contains('/')) { "Name contains '/'" }
         val file = File(parent, trimmed)
-        require(!WriteAccess.exists(file)) { "Already exists" }
+        if (!overwrite) require(!WriteAccess.exists(file)) { "Already exists" }
         WriteAccess.open(file).close()
         return file
     }

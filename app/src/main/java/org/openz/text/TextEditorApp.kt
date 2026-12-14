@@ -187,8 +187,7 @@ fun TextEditorApp(
                 loading = false
                 if (loaded != null) {
                     val file = if (initialUri.scheme == "file") initialUri.path?.let { File(it) } else null
-                    val readOnly = file != null && !file.canWrite() && !ShizukuShell.granted()
-                    openLoaded(loaded.name, loaded, file, if (file == null) initialUri else null, readOnly)
+                    openLoaded(loaded.name, loaded, file, if (file == null) initialUri else null, false)
                 } else {
                     notify("Cannot open this file")
                 }

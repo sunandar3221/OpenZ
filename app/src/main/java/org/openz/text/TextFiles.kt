@@ -43,12 +43,18 @@ internal object TextFiles {
         return decode(file.name.ifEmpty { "document.txt" }, bytes)
     }
 
-    fun write(context: Context, uri: Uri, text: String, charset: Charset, bom: Boolean): Boolean =
-        runCatching {
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(encode(text, charset, bom))
-            } ?: error("No output stream")
-        }.isSuccess
+    fun write(context: Context, uri: Uri, text: String, charset: Charset, bom: Boolean): Boolean {
+        val payload = encode(text, charset, bom)
+        for (mode in arrayOf("wt", "w", "rwt")) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri, mode)?.use { out ->
+                    out.write(payload)
+                } ?: error("No output stream")
+            }.isSuccess
+            if (ok) return true
+        }
+        return false
+    }
 
     /** Plain-file save. Routed through [WriteAccess] so protected paths go via the shell. */
     fun write(file: File, text: String, charset: Charset, bom: Boolean): Boolean =

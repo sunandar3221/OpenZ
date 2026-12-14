@@ -936,7 +936,47 @@ fun PasswordDialog(
 }
 
 @Composable
+fun FileConflictDialog(
+    fileName: String,
+    onOverwrite: () -> Unit,
+    onKeepBoth: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val s = LocalStrings.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E1E24),
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(s.fileExistsTitle, color = Color(0xFFF0F0F4)) },
+        text = { Text(s.fileExistsMessage(fileName), color = Color(0xFF9A9AA6), fontSize = 13.5.sp) },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDismiss) { Text(s.cancel, color = Color(0xFF9A9AA6)) }
+                TextButton(onClick = onKeepBoth) { Text(s.keepBoth, color = Color(0xFFB5B0EB)) }
+                TextButton(onClick = onOverwrite) { Text(s.overwrite, color = Color(0xFFFF8A80)) }
+            }
+        }
+    )
+}
+
+@Composable
 fun ProgressDialog(progress: ProgressState, onCancel: () -> Unit) {
+    val s = LocalStrings.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    var keepScreenOn by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(keepScreenOn) {
+        val window = (view.context as? android.app.Activity)?.window
+        view.keepScreenOn = keepScreenOn
+        if (keepScreenOn) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            view.keepScreenOn = false
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     AlertDialog(
         onDismissRequest = { },
         containerColor = Color(0xFF1E1E24),
@@ -985,6 +1025,27 @@ fun ProgressDialog(progress: ProgressState, onCancel: () -> Unit) {
                             color = Color(0xFFB5B0EB)
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { keepScreenOn = !keepScreenOn }
+                        .padding(top = 10.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .border(2.dp, if (keepScreenOn) Color(0xFFB5B0EB) else Color(0xFFC8C8D4), RoundedCornerShape(2.dp))
+                            .background(if (keepScreenOn) Color(0xFFB5B0EB) else Color.Transparent, RoundedCornerShape(2.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (keepScreenOn) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1E1E24), modifier = Modifier.size(13.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(s.keepScreenOn, fontSize = 13.sp, color = Color(0xFFF0F0F4))
                 }
             }
         },
