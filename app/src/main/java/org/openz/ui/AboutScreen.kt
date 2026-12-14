@@ -79,7 +79,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("OpenZ 1.8.3", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+                    Text("OpenZ 1.9.0", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = textColor)
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Text(s.developer, fontSize = 13.5.sp, color = labelColor, modifier = Modifier.width(120.dp))
                         Text("sunandar3221", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = textColor)

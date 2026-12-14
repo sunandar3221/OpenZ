@@ -48,7 +48,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -739,71 +741,107 @@ private fun OpenZAppContent(
                             Text(s.loading, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else if (state.settings.viewMode == ViewMode.GRID) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (hasParent) {
-                                item(key = "..") {
-                                    ParentGridItem(onClick = vm::up)
+                        val gridState = rememberLazyGridState()
+                        LaunchedEffect(state.dir, state.archive?.innerPath, state.safStack.size) {
+                            gridState.scrollToItem(0)
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(3),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (hasParent) {
+                                    item(key = "..") {
+                                        ParentGridItem(onClick = vm::up)
+                                    }
+                                }
+                                gridItems(
+                                    items = filteredEntries,
+                                    key = { it.path }
+                                ) { entry ->
+                                    EntryGridItem(
+                                        entry = entry,
+                                        selected = entry.name in state.selected,
+                                        inArchive = state.inArchive,
+                                        archive = state.archive,
+                                        onIconClick = { onItemIconClick(entry) },
+                                        onClick = { onItemRowClick(entry) },
+                                        onLongClick = { onItemLongClick(entry) }
+                                    )
                                 }
                             }
-                            gridItems(
-                                items = filteredEntries,
-                                key = { it.path }
-                            ) { entry ->
-                                EntryGridItem(
-                                    entry = entry,
-                                    selected = entry.name in state.selected,
-                                    inArchive = state.inArchive,
-                                    archive = state.archive,
-                                    onIconClick = { onItemIconClick(entry) },
-                                    onClick = { onItemRowClick(entry) },
-                                    onLongClick = { onItemLongClick(entry) }
-                                )
-                            }
+                            FastScrollbar(
+                                totalItems = filteredEntries.size + if (hasParent) 1 else 0,
+                                visibleItems = gridState.layoutInfo.visibleItemsInfo.size,
+                                firstVisibleIndex = gridState.firstVisibleItemIndex,
+                                isScrollInProgress = gridState.isScrollInProgress,
+                                labelForIndex = { idx ->
+                                    val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (filteredEntries.size - 1).coerceAtLeast(0))
+                                    filteredEntries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                },
+                                onScrollToIndex = { idx -> gridState.scrollToItem(idx) }
+                            )
                         }
                     } else {
                         val compact = state.settings.viewMode == ViewMode.COMPACT
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 84.dp)
-                        ) {
-                            if (hasParent) {
-                                item(key = "..") {
-                                    ParentRow(compact = compact, onClick = vm::up)
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(state.dir, state.archive?.innerPath, state.safStack.size) {
+                            listState.scrollToItem(0)
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 84.dp)
+                            ) {
+                                if (hasParent) {
+                                    item(key = "..") {
+                                        ParentRow(compact = compact, onClick = vm::up)
+                                    }
                                 }
-                            }
-                            items(
-                                items = filteredEntries,
-                                key = { it.path },
-                                contentType = { it.kind }
-                            ) { entry ->
-                                EntryRow(
-                                    entry = entry,
-                                    selected = entry.name in state.selected,
-                                    inArchive = state.inArchive,
-                                    archive = state.archive,
-                                    compact = compact,
-                                    onIconClick = { onItemIconClick(entry) },
-                                    onClick = { onItemRowClick(entry) },
-                                    onLongClick = { onItemLongClick(entry) }
-                                )
-                            }
-                            if (filteredEntries.isEmpty()) {
-                                item {
-                                    Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            s.emptyFolder,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 14.sp
-                                        )
+                                items(
+                                    items = filteredEntries,
+                                    key = { it.path },
+                                    contentType = { it.kind }
+                                ) { entry ->
+                                    EntryRow(
+                                        entry = entry,
+                                        selected = entry.name in state.selected,
+                                        inArchive = state.inArchive,
+                                        archive = state.archive,
+                                        compact = compact,
+                                        onIconClick = { onItemIconClick(entry) },
+                                        onClick = { onItemRowClick(entry) },
+                                        onLongClick = { onItemLongClick(entry) }
+                                    )
+                                }
+                                if (filteredEntries.isEmpty()) {
+                                    item {
+                                        Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                s.emptyFolder,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 14.sp
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            FastScrollbar(
+                                totalItems = filteredEntries.size + if (hasParent) 1 else 0,
+                                visibleItems = listState.layoutInfo.visibleItemsInfo.size,
+                                firstVisibleIndex = listState.firstVisibleItemIndex,
+                                isScrollInProgress = listState.isScrollInProgress,
+                                labelForIndex = { idx ->
+                                    val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (filteredEntries.size - 1).coerceAtLeast(0))
+                                    filteredEntries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                },
+                                onScrollToIndex = { idx -> listState.scrollToItem(idx) }
+                            )
                         }
                     }
                 }
