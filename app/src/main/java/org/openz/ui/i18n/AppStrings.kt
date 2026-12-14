@@ -166,7 +166,8 @@ data class Strings(
     val overwrite: String,
     val keepBoth: String,
     val keepScreenOn: String,
-    val clearCache: String
+    val clearCache: String,
+    val openSystemFiles: String
 )
 
 private val EN = Strings(
@@ -315,7 +316,8 @@ private val EN = Strings(
     overwrite = "Overwrite",
     keepBoth = "Keep both",
     keepScreenOn = "Keep screen on",
-    clearCache = "Clear cache"
+    clearCache = "Clear cache",
+    openSystemFiles = "Open Files"
 )
 
 private val ID = Strings(
@@ -464,7 +466,8 @@ private val ID = Strings(
     overwrite = "Timpa",
     keepBoth = "Bersebelahan",
     keepScreenOn = "Biarkan layar tetap menyala",
-    clearCache = "Bersihkan cache"
+    clearCache = "Bersihkan cache",
+    openSystemFiles = "Buka Files"
 )
 
 private val JA = Strings(
@@ -613,7 +616,8 @@ private val JA = Strings(
     overwrite = "上書き",
     keepBoth = "両方保持",
     keepScreenOn = "画面をオンに保つ",
-    clearCache = "キャッシュを消去"
+    clearCache = "キャッシュを消去",
+    openSystemFiles = "ファイルを開く"
 )
 
 private val KO = Strings(
@@ -762,7 +766,8 @@ private val KO = Strings(
     overwrite = "덮어쓰기",
     keepBoth = "둘 다 유지",
     keepScreenOn = "화면 켜짐 유지",
-    clearCache = "캐시 지우기"
+    clearCache = "캐시 지우기",
+    openSystemFiles = "파일 앱 열기"
 )
 
 private val ES = Strings(
@@ -911,7 +916,8 @@ private val ES = Strings(
     overwrite = "Sobrescribir",
     keepBoth = "Mantener ambos",
     keepScreenOn = "Mantener pantalla encendida",
-    clearCache = "Borrar caché"
+    clearCache = "Borrar caché",
+    openSystemFiles = "Abrir Archivos"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

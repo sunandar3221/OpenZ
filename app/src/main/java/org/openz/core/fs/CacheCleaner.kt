@@ -17,9 +17,17 @@ object CacheCleaner {
     }
 
     fun pruneEphemeral(cacheRoot: File) {
+        val now = System.currentTimeMillis()
         for (name in EPHEMERAL_DIRS) {
             val dir = File(cacheRoot, name)
-            if (dir.exists()) dir.deleteRecursively()
+            if (!dir.exists()) continue
+            if (name == "import") {
+                dir.listFiles()?.forEach { f ->
+                    if (now - f.lastModified() > 60_000L) f.deleteRecursively()
+                }
+            } else {
+                dir.deleteRecursively()
+            }
         }
     }
 

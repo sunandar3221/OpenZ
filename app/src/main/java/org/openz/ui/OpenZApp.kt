@@ -915,6 +915,10 @@ private fun OpenZAppContent(
                             onAddSaf = {
                                 activePopup = TopPopup.NONE
                                 safTreeLauncher.launch(null)
+                            },
+                            onOpenSystemFiles = {
+                                activePopup = TopPopup.NONE
+                                vm.openSystemFiles()
                             }
                         )
                     }
@@ -1682,7 +1686,8 @@ private fun StorageDropdownPanel(
     onRemoveFavorite: (String) -> Unit,
     onSelectSaf: (SafStore.SafMount) -> Unit,
     onRemoveSaf: (String) -> Unit,
-    onAddSaf: () -> Unit
+    onAddSaf: () -> Unit,
+    onOpenSystemFiles: () -> Unit
 ) {
     val s = LocalStrings.current
     Surface(
@@ -1798,6 +1803,17 @@ private fun StorageDropdownPanel(
                 Icon(Icons.Filled.Add, contentDescription = null, tint = Color(0xFFB5B0EB), modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(14.dp))
                 Text(s.addSafFolder, fontSize = 14.5.sp, color = Color(0xFFB5B0EB))
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSystemFiles)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.FileOpen, contentDescription = null, tint = Color(0xFFB5B0EB), modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(14.dp))
+                Text(s.openSystemFiles, fontSize = 14.5.sp, color = Color(0xFFB5B0EB))
             }
         }
     }
@@ -2423,7 +2439,7 @@ private fun ClipboardBar(clipboard: Clipboard, onClear: () -> Unit) {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                "${clipboard.files.size} item(s) on clipboard — ${if (clipboard.move) "move" else "copy"}",
+                "${clipboard.totalCount} item(s) on clipboard — ${if (clipboard.move) "move" else "copy"}",
                 fontSize = 12.5.sp,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.weight(1f)

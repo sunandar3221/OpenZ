@@ -15,7 +15,6 @@ import org.openz.ui.theme.OpenZTheme
 class MainActivity : ComponentActivity() {
 
     private val vm: BrowserViewModel by viewModels()
-    private var lastHandled: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,11 +43,12 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) return
+        if (intent.getBooleanExtra("openz_handled", false)) return
         val uri: Uri? = intent.data
             ?: intent.getParcelableExtra(Intent.EXTRA_STREAM)
             ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-        if (uri == null || uri == lastHandled) return
-        lastHandled = uri
+        if (uri == null) return
+        intent.putExtra("openz_handled", true)
         vm.openUri(uri)
     }
 }

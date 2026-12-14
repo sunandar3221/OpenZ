@@ -70,7 +70,9 @@ data class Clipboard(
     val move: Boolean,
     val sourceDir: String,
     val safItems: List<Pair<String, Uri>> = emptyList()
-)
+) {
+    val totalCount: Int get() = files.size + safItems.size
+}
 
 enum class FileConflictAction { OVERWRITE, KEEP_BOTH, CANCEL }
 
@@ -919,34 +921,60 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openUri(uri: Uri) {
         if (uri.scheme == "file") {
-            uri.path?.let { dispatchFile(File(it)) }
+            uri.path?.let {
+                val f = File(it)
+                dispatchFile(f, f.name)
+            }
             return
         }
         viewModelScope.launch {
-            val dest = withContext(Dispatchers.IO) { copyUriToCache(uri) }
+            val displayName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "import.bin"
+            val dest = withContext(Dispatchers.IO) { copyUriToCache(uri, displayName) }
             if (dest == null) {
                 message("Cannot read this file")
                 return@launch
             }
-            dispatchFile(dest)
+            dispatchFile(dest, displayName, uri)
         }
+    }
+
+    fun openSystemFiles() {
+        val pm = context.packageManager
+        val candidates = listOf(
+            pm.getLaunchIntentForPackage("com.google.android.documentsui"),
+            pm.getLaunchIntentForPackage("com.android.documentsui"),
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    Uri.parse("content://com.android.externalstorage.documents/root/primary"),
+                    "vnd.android.document/root"
+                )
+            },
+            Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+        )
+        for (intent in candidates) {
+            if (intent == null) continue
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
+        message("Cannot open system Files app")
     }
 
     private fun openExternal(file: File) = openWithChooser(file)
 
-    private fun dispatchFile(file: File) {
-        val format = ArchiveFormat.detect(file.name) ?: ArchiveFormat.detectByMagic(file)
+    private fun dispatchFile(file: File, displayName: String = file.name, sourceUri: Uri? = null) {
+        val format = ArchiveFormat.detect(displayName) ?: ArchiveFormat.detectByMagic(file)
         when {
-            format != null -> openArchiveInternal(file.name, file, format, null, FileOps.defaultDir())
-            EntryKind.of(file.name, false) == EntryKind.IMAGE -> _preview.value = file
-            EntryKind.of(file.name, false) == EntryKind.TEXT -> openText(file)
-            else -> openText(file)
+            format != null -> openArchiveInternal(displayName, file, format, null, FileOps.defaultDir())
+            EntryKind.of(displayName, false) == EntryKind.IMAGE -> _preview.value = file
+            EntryKind.of(displayName, false) == EntryKind.TEXT -> openText(file, safUri = sourceUri)
+            else -> openText(file, safUri = sourceUri)
         }
     }
 
-    private fun copyUriToCache(uri: Uri): File? {
-        val rawName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "import.bin"
-        val name = rawName.replace('/', '_').replace('\\', '_')
+    private fun copyUriToCache(uri: Uri, rawName: String? = null): File? {
+        val name = (rawName ?: queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "import.bin")
+            .replace('/', '_')
+            .replace('\\', '_')
         val dir = File(context.cacheDir, "import").apply { mkdirs() }
         val target = File(dir, "${System.currentTimeMillis()}-$name")
         return runCatching {
