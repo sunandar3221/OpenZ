@@ -288,7 +288,8 @@ object ArchiveService {
                     WriteAccess.touch(target, h.lastModifiedTime)
                 }
             } catch (e: Exception) {
-                if (isPasswordError(e)) {
+                if (isPasswordError(e) || (!password.isNullOrEmpty() && (h.isEncrypted || isCorruptOrDecompressError(e)))) {
+                    target.delete()
                     throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                 }
                 errors += "${h.fileName}: ${e.message}"
@@ -415,10 +416,33 @@ object ArchiveService {
         }
     }
 
-    private fun mapZipError(e: Exception, password: String?): Exception = when {
-        isWrongPassword(e) && password.isNullOrEmpty() -> PasswordRequiredException()
-        isWrongPassword(e) -> WrongPasswordException()
+    private fun mapZipError(e: Exception, password: String?, entryEncrypted: Boolean = false): Exception = when {
+        isPasswordError(e) && password.isNullOrEmpty() -> PasswordRequiredException()
+        isPasswordError(e) -> WrongPasswordException()
+        !password.isNullOrEmpty() && (entryEncrypted || isCorruptOrDecompressError(e)) -> WrongPasswordException()
         else -> e
+    }
+
+    private fun isCorruptOrDecompressError(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            val cls = cur.javaClass.simpleName.lowercase()
+            if (cls.contains("corrupt") || cls.contains("dataformat") || cls.contains("eof") ||
+                cls.contains("crc") || cls.contains("xz") || cls.contains("lzma")
+            ) {
+                return true
+            }
+            val text = (cur.message ?: "").lowercase()
+            if (text.contains("compress") || text.contains("corrupt") || text.contains("crc") ||
+                text.contains("checksum") || text.contains("lzma") || text.contains("inflate") ||
+                text.contains("deflate") || text.contains("invalid") || text.contains("unexpected") ||
+                text.contains("header") || text.contains("bad") || text.contains("eof")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     private fun isPasswordError(e: Throwable): Boolean {
@@ -577,7 +601,8 @@ object ArchiveService {
                         }
                         entry.lastModifiedDate?.let { WriteAccess.touch(target, it.time) }
                     } catch (e: Exception) {
-                        if (isPasswordError(e)) {
+                        if (isPasswordError(e) || (!password.isNullOrEmpty() && isCorruptOrDecompressError(e))) {
+                            target.delete()
                             throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                         }
                         errors += "${entry.name}: ${e.message}"
@@ -593,7 +618,7 @@ object ArchiveService {
         try {
             if (password.isNullOrEmpty()) SevenZFile(file) else SevenZFile(file, password.toCharArray())
         } catch (e: Exception) {
-            if (isPasswordError(e)) {
+            if (isPasswordError(e) || (!password.isNullOrEmpty() && isCorruptOrDecompressError(e))) {
                 throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
             }
             throw e
@@ -903,7 +928,8 @@ object ArchiveService {
                         report(name, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
                     }.use { out -> archive.extractFile(h, out) }
                 } catch (e: Exception) {
-                    if (isPasswordError(e)) {
+                    if (isPasswordError(e) || (!password.isNullOrEmpty() && (h.isEncrypted || isCorruptOrDecompressError(e)))) {
+                        target.delete()
                         throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                     }
                     errors += "$name: ${e.message}"
@@ -963,7 +989,7 @@ object ArchiveService {
             zip.getInputStream(header).use { copyStream(it, dest) }
         } catch (e: Exception) {
             dest.delete()
-            throw mapZipError(e, password)
+            throw mapZipError(e, password, header.isEncrypted)
         }
         return true
     }
@@ -982,7 +1008,7 @@ object ArchiveService {
                 WriteAccess.open(dest).use { archive.extractFile(header, it) }
             } catch (e: Exception) {
                 dest.delete()
-                if (isPasswordError(e)) {
+                if (isPasswordError(e) || (!password.isNullOrEmpty() && (header.isEncrypted || isCorruptOrDecompressError(e)))) {
                     throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                 }
                 throw e
@@ -1013,7 +1039,7 @@ object ArchiveService {
                         }
                     } catch (e: Exception) {
                         dest.delete()
-                        if (isPasswordError(e)) {
+                        if (isPasswordError(e) || (!password.isNullOrEmpty() && isCorruptOrDecompressError(e))) {
                             throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
                         }
                         throw e

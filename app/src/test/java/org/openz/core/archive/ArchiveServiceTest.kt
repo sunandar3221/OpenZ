@@ -260,4 +260,18 @@ class ArchiveServiceTest {
         val existing = setOf("Notes.txt", "notes (1).txt")
         assertEquals("notes (2).txt", FileOps.uniqueName(existing, "notes.txt"))
     }
+
+    @Test(expected = WrongPasswordException::class)
+    fun extractEncryptedSevenZipWithWrongPasswordThrowsWrongPassword() {
+        val root = Files.createTempDirectory("openz-7z-wrongpw").toFile()
+        try {
+            val src = File(root, "secret.txt").apply { writeText("top-secret") }
+            val locked7z = File(root, "locked.7z")
+            ArchiveService.create(listOf(src), locked7z, ArchiveFormat.SEVEN_ZIP, "pass", 5, { _, _, _ -> }, AtomicBoolean(false))
+            val outDir = File(root, "out").apply { mkdirs() }
+            ArchiveService.extract(locked7z, ArchiveFormat.SEVEN_ZIP, "wrong", outDir, { _, _, _ -> }, AtomicBoolean(false))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

@@ -962,7 +962,7 @@ private fun OpenZAppContent(
             },
             onEditText = {
                 tappedFile = null
-                vm.editText(entry.toFile())
+                vm.editEntryAsText(entry)
             },
             onExtractHere = {
                 tappedFile = null
@@ -1021,6 +1021,10 @@ private fun OpenZAppContent(
             onOpenWith = {
                 contextEntry = null
                 vm.openWithChooser(entry.toFile())
+            },
+            onEditText = {
+                contextEntry = null
+                vm.editEntryAsText(entry)
             },
             onToggleFavorite = {
                 contextEntry = null
@@ -1915,6 +1919,9 @@ private fun FileTapBottomSheet(
                         SheetActionRow(Icons.Filled.FileUpload, s.extractHere, onExtractHere)
                         SheetActionRow(Icons.Filled.FileUpload, s.extractToFolder(baseName), onExtractToSubfolder)
                         SheetActionRow(Icons.Filled.FileUpload, s.extract, onExtract)
+                        if (!inArchive) {
+                            SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
+                        }
                         SheetActionRow(Icons.Filled.FileDownload, s.compressToZip, onCompressZip)
                         SheetActionRow(Icons.Filled.FileDownload, s.compressTo7z, onCompress7z)
                         SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
@@ -1936,14 +1943,15 @@ private fun FileTapBottomSheet(
                         SheetActionRow(Icons.Filled.FileUpload, s.extractHere, onExtractHere)
                         SheetActionRow(Icons.Filled.FileUpload, s.extractToFolder(baseName), onExtractToSubfolder)
                         SheetActionRow(Icons.Filled.FileUpload, s.extract, onExtract)
+                        if (!inArchive) {
+                            SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
+                        }
                         SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
                     }
                     else -> {
                         SheetActionRow(Icons.Outlined.OpenInNew, s.open, onViewOrOpen)
                         if (!inArchive) {
                             SheetActionRow(Icons.Filled.FileOpen, s.openWith, onOpenWith)
-                        }
-                        if (entry.kind == EntryKind.TEXT && !inArchive) {
                             SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
                         }
                         if (!inArchive) {
@@ -1967,6 +1975,7 @@ private fun ItemContextBottomSheet(
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
     onOpenWith: () -> Unit,
+    onEditText: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCompress: () -> Unit,
     onInfo: () -> Unit,
@@ -2012,6 +2021,7 @@ private fun ItemContextBottomSheet(
                 SheetActionRow(Icons.Filled.FileOpen, s.open, onOpen)
                 if (!entry.isDirectory && !inArchive) {
                     SheetActionRow(Icons.Outlined.OpenInNew, s.openWith, onOpenWith)
+                    SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
                 }
                 if (entry.isDirectory && !inArchive) {
                     SheetActionRow(

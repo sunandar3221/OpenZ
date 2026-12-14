@@ -591,6 +591,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 if (e !is PasswordRequiredException && e !is WrongPasswordException) throw e
+                if (e is WrongPasswordException) message("Wrong password")
                 pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
                 val prompt = if (e is WrongPasswordException) {
                     "Wrong password — try again for $displayName"
@@ -645,6 +646,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             val err = result.exceptionOrNull()
             if (err is PasswordRequiredException || err is WrongPasswordException) {
+                if (err is WrongPasswordException) message("Wrong password")
                 pendingPasswordAction = { pw ->
                     extractArchiveEntryWithPassword(archive, entry, cacheKind, taskLabel, pw, onReady)
                 }
@@ -734,6 +736,26 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
      * Opens the built-in editor for [file]. [origin] is the real path when [file] is only a cache
      * copy, so a successful save can be written back through the shell.
      */
+    fun editEntryAsText(entry: FsEntry) {
+        if (entry.isDirectory) return
+        if (_ui.value.inSaf) {
+            viewModelScope.launch {
+                val safUri = Uri.parse(entry.path)
+                val cached = withContext(Dispatchers.IO) { SafStore.copyToCache(context, safUri, entry.name) }
+                if (cached == null) {
+                    message("Cannot read ${entry.name}")
+                } else {
+                    editText(cached, safUri = safUri)
+                }
+            }
+            return
+        }
+        val file = entry.toFile()
+        withReadable(file) { readable ->
+            editText(readable, origin = if (readable == file) null else file)
+        }
+    }
+
     fun editText(
         file: File,
         origin: File? = null,
