@@ -325,6 +325,10 @@ object SafStore {
 
     fun copyToCache(context: Context, docUri: Uri, name: String): File? {
         val dir = File(context.cacheDir, "saf").apply { mkdirs() }
+        val existing = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+        if (existing.size >= 10) {
+            existing.drop(9).forEach { it.delete() }
+        }
         val safeName = name.replace('/', '_').replace('\\', '_')
         val target = File(dir, "${System.currentTimeMillis()}-$safeName")
         return runCatching {

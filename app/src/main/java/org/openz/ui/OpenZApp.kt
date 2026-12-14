@@ -404,6 +404,7 @@ private fun OpenZAppContent(
             onLanguage = vm::setLanguage,
             onAddPassword = vm::addSavedPassword,
             onClearPasswords = vm::clearSavedPasswords,
+            onClearCache = vm::clearCache,
             onRequestShizuku = vm::requestShizuku,
             onTestShizuku = vm::testShizuku
         )

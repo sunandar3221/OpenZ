@@ -176,6 +176,7 @@ object ShizukuShell {
     /** Copies a privileged file into the app cache so normal engines can read it. */
     fun localCopy(context: Context, source: File): File? {
         val dir = File(context.cacheDir, "privileged").apply { mkdirs() }
+        org.openz.core.fs.CacheCleaner.pruneDirectory(dir, 64L * 1024 * 1024)
         val name = "${source.absolutePath.hashCode().toUInt().toString(16)}-${source.name}"
         val target = File(dir, name)
         return runCatching {

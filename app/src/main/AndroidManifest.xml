@@ -12,6 +12,9 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <!-- Optional: Shizuku grants shell-level access to otherwise unreadable paths. -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 

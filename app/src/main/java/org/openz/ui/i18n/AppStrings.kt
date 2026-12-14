@@ -165,7 +165,8 @@ data class Strings(
     val fileExistsMessage: (String) -> String,
     val overwrite: String,
     val keepBoth: String,
-    val keepScreenOn: String
+    val keepScreenOn: String,
+    val clearCache: String
 )
 
 private val EN = Strings(
@@ -313,7 +314,8 @@ private val EN = Strings(
     fileExistsMessage = { "\"$it\" already exists in this folder. What would you like to do?" },
     overwrite = "Overwrite",
     keepBoth = "Keep both",
-    keepScreenOn = "Keep screen on"
+    keepScreenOn = "Keep screen on",
+    clearCache = "Clear cache"
 )
 
 private val ID = Strings(
@@ -461,7 +463,8 @@ private val ID = Strings(
     fileExistsMessage = { "\"$it\" sudah ada di folder ini. Pilih tindakan:" },
     overwrite = "Timpa",
     keepBoth = "Bersebelahan",
-    keepScreenOn = "Biarkan layar tetap menyala"
+    keepScreenOn = "Biarkan layar tetap menyala",
+    clearCache = "Bersihkan cache"
 )
 
 private val JA = Strings(
@@ -609,7 +612,8 @@ private val JA = Strings(
     fileExistsMessage = { "\"$it\" はこのフォルダに既に存在します。" },
     overwrite = "上書き",
     keepBoth = "両方保持",
-    keepScreenOn = "画面をオンに保つ"
+    keepScreenOn = "画面をオンに保つ",
+    clearCache = "キャッシュを消去"
 )
 
 private val KO = Strings(
@@ -757,7 +761,8 @@ private val KO = Strings(
     fileExistsMessage = { "\"$it\" 파일이 이 폴더에 이미 있습니다." },
     overwrite = "덮어쓰기",
     keepBoth = "둘 다 유지",
-    keepScreenOn = "화면 켜짐 유지"
+    keepScreenOn = "화면 켜짐 유지",
+    clearCache = "캐시 지우기"
 )
 
 private val ES = Strings(
@@ -905,7 +910,8 @@ private val ES = Strings(
     fileExistsMessage = { "\"$it\" ya existe en esta carpeta. ¿Qué deseas hacer?" },
     overwrite = "Sobrescribir",
     keepBoth = "Mantener ambos",
-    keepScreenOn = "Mantener pantalla encendida"
+    keepScreenOn = "Mantener pantalla encendida",
+    clearCache = "Borrar caché"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

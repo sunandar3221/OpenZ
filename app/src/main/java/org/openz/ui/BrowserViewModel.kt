@@ -214,6 +214,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         ShizukuShell.install(context)
+        viewModelScope.launch(Dispatchers.IO) {
+            org.openz.core.fs.CacheCleaner.pruneOnStartup(context)
+        }
         refreshPrivilege()
         refreshStorages()
         registerStorageReceiver()
@@ -1248,6 +1251,13 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         if (pw.isEmpty()) return
         val updated = _ui.value.settings.savedPasswords + pw
         applySettings(_ui.value.settings.copy(savedPasswords = updated), reload = false)
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) { org.openz.core.fs.CacheCleaner.clearAll(context) }
+            message("Cleared ${FileOps.humanSize(freed)} cache")
+        }
     }
 
     fun clearSavedPasswords() {

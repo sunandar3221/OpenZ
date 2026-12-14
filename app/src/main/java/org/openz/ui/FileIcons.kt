@@ -58,7 +58,37 @@ import org.openz.core.model.FsEntry
 import java.io.File
 
 private val apkIconCache = LruCache<String, ImageBitmap>(120)
+private val appIconCache = LruCache<String, ImageBitmap>(128)
+private val missingAppIcons = java.util.Collections.synchronizedSet(HashSet<String>())
 private val archiveThumbCache = LruCache<String, ImageBitmap>(80)
+
+private fun isAppDataFolder(path: String): Boolean {
+    val parent = path.substringBeforeLast('/', "").lowercase()
+    return parent.endsWith("/android/data") ||
+        parent.endsWith("/android/obb") ||
+        parent.endsWith("/android/media")
+}
+
+@Composable
+private fun rememberInstalledAppIcon(packageName: String): ImageBitmap? {
+    val context = LocalContext.current
+    if (packageName in missingAppIcons) return null
+    val icon by produceState<ImageBitmap?>(initialValue = appIconCache.get(packageName), packageName) {
+        if (value != null || packageName in missingAppIcons) return@produceState
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getApplicationIcon(packageName).toBitmap(64, 64).asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            appIconCache.put(packageName, loaded)
+            value = loaded
+        } else {
+            missingAppIcons.add(packageName)
+        }
+    }
+    return icon
+}
 
 @Composable
 private fun rememberArchiveImageThumb(archive: ArchiveState, entryPath: String): ImageBitmap? {
@@ -172,16 +202,34 @@ fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp, archive: Arch
             }
             entry.isDirectory -> {
                 FolderCanvas(Modifier.fillMaxSize())
-                folderBadge(entry.name)?.let { badge ->
-                    Icon(
-                        imageVector = badge,
+                val appIcon = if (!inArchive && isAppDataFolder(entry.path)) {
+                    rememberInstalledAppIcon(entry.name)
+                } else {
+                    null
+                }
+                if (appIcon != null) {
+                    Image(
+                        bitmap = appIcon,
                         contentDescription = null,
-                        tint = Color.White,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = size * 0.15f, bottom = size * 0.17f)
-                            .size(size * 0.35f)
+                            .padding(end = size * 0.14f, bottom = size * 0.16f)
+                            .size(size * 0.42f)
+                            .clip(RoundedCornerShape(4.dp)),
+                        contentScale = ContentScale.Crop
                     )
+                } else {
+                    folderBadge(entry.name)?.let { badge ->
+                        Icon(
+                            imageVector = badge,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = size * 0.15f, bottom = size * 0.17f)
+                                .size(size * 0.35f)
+                        )
+                    }
                 }
             }
             ext == "apk" && !inArchive -> {

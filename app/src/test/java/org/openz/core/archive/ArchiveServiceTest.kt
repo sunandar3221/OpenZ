@@ -274,4 +274,33 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun cacheCleanerPrunesTempDirsAndCapsImageCache() {
+        val root = Files.createTempDirectory("openz-cache-clean").toFile()
+        try {
+            val saf = File(root, "saf").apply { mkdirs() }
+            val install = File(root, "install").apply { mkdirs() }
+            File(saf, "a.tmp").writeBytes(ByteArray(1024))
+            File(install, "b.apk").writeBytes(ByteArray(2048))
+            org.openz.core.fs.CacheCleaner.pruneEphemeral(root)
+            assertFalse(saf.exists())
+            assertFalse(install.exists())
+
+            val imgCache = File(root, "image_cache").apply { mkdirs() }
+            val oldFile = File(imgCache, "old.bin").apply {
+                writeBytes(ByteArray(500))
+                setLastModified(1000L)
+            }
+            val newFile = File(imgCache, "new.bin").apply {
+                writeBytes(ByteArray(500))
+                setLastModified(2000L)
+            }
+            org.openz.core.fs.CacheCleaner.pruneDirectory(imgCache, 600L)
+            assertFalse(oldFile.exists())
+            assertTrue(newFile.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

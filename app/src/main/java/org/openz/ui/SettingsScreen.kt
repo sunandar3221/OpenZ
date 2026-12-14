@@ -63,6 +63,7 @@ fun SettingsScreen(
     onLanguage: (String) -> Unit,
     onAddPassword: (String) -> Unit,
     onClearPasswords: () -> Unit,
+    onClearCache: () -> Unit,
     onRequestShizuku: () -> Unit,
     onTestShizuku: () -> Unit
 ) {
@@ -255,8 +256,30 @@ fun SettingsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var cacheBytes by remember { mutableStateOf(org.openz.core.fs.CacheCleaner.cacheSizeBytes(ctx)) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(s.clearCache, fontSize = 15.sp)
+                    Text(
+                        org.openz.core.fs.FileOps.humanSize(cacheBytes),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = {
+                    onClearCache()
+                    cacheBytes = 0L
+                }) { Text(s.clearCache) }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.8.2", fontSize = 15.sp)
+                Text("OpenZ 1.8.3", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",
