@@ -673,8 +673,11 @@ private fun OpenZAppContent(
         ) {
             val pullState = rememberPullToRefreshState()
             var userRefreshing by remember { mutableStateOf(false) }
-            LaunchedEffect(state.loading) {
-                if (!state.loading) userRefreshing = false
+            LaunchedEffect(userRefreshing, state.loading) {
+                if (userRefreshing && !state.loading) {
+                    kotlinx.coroutines.delay(250L)
+                    userRefreshing = false
+                }
             }
             Column(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(visible = !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.15f || userRefreshing)) {

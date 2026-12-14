@@ -275,10 +275,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             loadJob?.cancel()
             loadJob = viewModelScope.launch {
                 _ui.update { it.copy(loading = true) }
-                val entries = withContext(Dispatchers.IO) {
-                    SafStore.list(context, currentUri, settings.showHidden, settings.sortBy, settings.ascending)
+                try {
+                    val entries = withContext(Dispatchers.IO) {
+                        SafStore.list(context, currentUri, settings.showHidden, settings.sortBy, settings.ascending)
+                    }
+                    _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
+                } finally {
+                    _ui.update { it.copy(loading = false) }
                 }
-                _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
             }
             return
         }
@@ -288,8 +292,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _ui.update { it.copy(loading = true) }
-            val entries = withContext(Dispatchers.IO) { listDir(dir, settings, privileged) }
-            _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
+            try {
+                val entries = withContext(Dispatchers.IO) { listDir(dir, settings, privileged) }
+                _ui.update { it.copy(entries = entries ?: emptyList(), loading = false) }
             if (entries != null && entries.isNotEmpty()) {
                 coroutineScope {
                     val missingDirCounts = entries.filter { it.isDirectory && it.childCount < 0 }
@@ -412,6 +417,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                             "Access denied — grant Shizuku to browse ${dir.absolutePath}"
                     }
                 )
+            }
+            } finally {
+                _ui.update { it.copy(loading = false) }
             }
         }
     }
