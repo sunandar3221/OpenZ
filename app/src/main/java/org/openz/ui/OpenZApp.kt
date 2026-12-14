@@ -512,7 +512,9 @@ private fun OpenZAppContent(
                 } else if (pickerConfig != null) {
                     PickerTopBar(
                         title = if (pickerConfig.allowMultiple) s.selectFiles else s.selectFile,
-                        subtitle = currentLocationLabel(state),
+                        subtitle = state.safStack.lastOrNull()?.first
+                            ?: state.archive?.name
+                            ?: File(state.dir).name.ifEmpty { "/" },
                         searching = searching,
                         query = state.query,
                         onQuery = vm::setQuery,
