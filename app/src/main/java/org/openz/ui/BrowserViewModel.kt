@@ -938,6 +938,36 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun resolvePickUris(entries: List<FsEntry>, onReady: (List<Uri>) -> Unit) {
+        val state = _ui.value
+        val filesOnly = entries.filterNot { it.isDirectory }
+        if (filesOnly.isEmpty()) return
+        viewModelScope.launch {
+            val uris = withContext(Dispatchers.IO) {
+                filesOnly.mapNotNull { entry ->
+                    if (state.inSaf) {
+                        Uri.parse(entry.path)
+                    } else {
+                        val file = entry.toFile()
+                        val readable = if (file.canRead()) file else ShizukuShell.localCopy(context, file)
+                        if (readable != null) {
+                            runCatching {
+                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readable)
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
+            if (uris.isEmpty()) {
+                message("Cannot read selected file(s)")
+            } else {
+                onReady(uris)
+            }
+        }
+    }
+
     fun openSystemFiles() {
         val pm = context.packageManager
         val candidates = listOf(

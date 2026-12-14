@@ -208,8 +208,14 @@ private enum class SearchFilter(val label: String, val color: Color) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+data class PickerConfig(
+    val allowMultiple: Boolean,
+    val onPickUris: (List<Uri>) -> Unit,
+    val onCancel: () -> Unit
+)
+
 @Composable
-fun OpenZApp(vm: BrowserViewModel) {
+fun OpenZApp(vm: BrowserViewModel, pickerConfig: PickerConfig? = null) {
     val state by vm.ui.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val preview by vm.preview.collectAsStateWithLifecycle()
@@ -231,7 +237,8 @@ fun OpenZApp(vm: BrowserViewModel) {
             pluginList = pluginList,
             storageVolumes = storageVolumes,
             safMounts = safMounts,
-            context = context
+            context = context,
+            pickerConfig = pickerConfig
         )
     }
 }
@@ -248,7 +255,8 @@ private fun OpenZAppContent(
     pluginList: List<org.openz.core.plugin.PluginInfo>,
     storageVolumes: List<FileOps.StorageVolumeInfo>,
     safMounts: List<SafStore.SafMount>,
-    context: Context
+    context: Context,
+    pickerConfig: PickerConfig? = null
 ) {
 
     val s = LocalStrings.current
@@ -331,7 +339,7 @@ private fun OpenZAppContent(
         }
     }
 
-    if (!state.settings.onboardingDone) {
+    if (pickerConfig == null && !state.settings.onboardingDone) {
         OnboardingScreen(onFinish = vm::completeOnboarding)
         return
     }
@@ -501,6 +509,27 @@ private fun OpenZAppContent(
                         },
                         onAbout = { aboutOpen = true }
                     )
+                } else if (pickerConfig != null) {
+                    PickerTopBar(
+                        title = if (pickerConfig.allowMultiple) s.selectFiles else s.selectFile,
+                        subtitle = currentLocationLabel(state),
+                        searching = searching,
+                        query = state.query,
+                        onQuery = vm::setQuery,
+                        onCloseSearch = {
+                            searching = false
+                            vm.setQuery("")
+                        },
+                        onOpenSearch = { searching = true },
+                        onCancel = pickerConfig.onCancel,
+                        onToggleStorage = {
+                            if (activePopup != TopPopup.STORAGE) vm.refreshStorages()
+                            activePopup = if (activePopup == TopPopup.STORAGE) TopPopup.NONE else TopPopup.STORAGE
+                        },
+                        onToggleViewSort = {
+                            activePopup = if (activePopup == TopPopup.VIEW_SORT) TopPopup.NONE else TopPopup.VIEW_SORT
+                        }
+                    )
                 } else if (searching) {
                     SearchTopBar(
                         query = state.query,
@@ -585,7 +614,19 @@ private fun OpenZAppContent(
             }
         },
         floatingActionButton = {
-            if (inMultiSelect) {
+            if (pickerConfig != null) {
+                if (pickerConfig.allowMultiple && state.selected.isNotEmpty()) {
+                    FloatingActionButton(
+                        onClick = { vm.resolvePickUris(state.selection, pickerConfig.onPickUris) },
+                        shape = CircleShape,
+                        containerColor = Color(0xFF8C8CE0),
+                        contentColor = Color.White,
+                        elevation = FloatingActionButtonDefaults.elevation(6.dp)
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = s.select)
+                    }
+                }
+            } else if (inMultiSelect) {
                 FloatingActionButton(
                     onClick = { selectionActionsOpen = true },
                     shape = CircleShape,
@@ -689,7 +730,20 @@ private fun OpenZAppContent(
                 state.clipboard?.let { ClipboardBar(it, onClear = vm::clearClipboard) }
 
                 val onItemIconClick: (FsEntry) -> Unit = { entry ->
-                    if (selectionMode == SelectionMode.NONE) {
+                    if (pickerConfig != null) {
+                        if (entry.isDirectory) {
+                            vm.click(entry)
+                        } else if (pickerConfig.allowMultiple) {
+                            if (selectionMode == SelectionMode.NONE) {
+                                vm.toggleSelect(entry.name)
+                                selectionMode = SelectionMode.ICON_ONLY
+                            } else {
+                                vm.toggleSelect(entry.name)
+                            }
+                        } else {
+                            vm.resolvePickUris(listOf(entry), pickerConfig.onPickUris)
+                        }
+                    } else if (selectionMode == SelectionMode.NONE) {
                         vm.toggleSelect(entry.name)
                         selectionMode = SelectionMode.ICON_ONLY
                     } else if (selectionMode == SelectionMode.ICON_ONLY &&
@@ -703,7 +757,19 @@ private fun OpenZAppContent(
                     }
                 }
                 val onItemRowClick: (FsEntry) -> Unit = { entry ->
-                    when (selectionMode) {
+                    if (pickerConfig != null) {
+                        if (entry.isDirectory) {
+                            if (selectionMode == SelectionMode.ICON_ONLY) {
+                                selectionMode = SelectionMode.NONE
+                                vm.clearSelection()
+                            }
+                            vm.click(entry)
+                        } else if (pickerConfig.allowMultiple && inMultiSelect) {
+                            vm.toggleSelect(entry.name)
+                        } else {
+                            vm.resolvePickUris(listOf(entry), pickerConfig.onPickUris)
+                        }
+                    } else when (selectionMode) {
                         SelectionMode.FULL_ROW -> vm.toggleSelect(entry.name)
                         SelectionMode.ICON_ONLY, SelectionMode.NONE -> {
                             if (entry.isDirectory) {
@@ -719,7 +785,12 @@ private fun OpenZAppContent(
                     }
                 }
                 val onItemLongClick: (FsEntry) -> Unit = { entry ->
-                    if (inMultiSelect) {
+                    if (pickerConfig != null) {
+                        if (pickerConfig.allowMultiple && !entry.isDirectory) {
+                            if (selectionMode == SelectionMode.NONE) selectionMode = SelectionMode.ICON_ONLY
+                            vm.toggleSelect(entry.name)
+                        }
+                    } else if (inMultiSelect) {
                         vm.toggleSelect(entry.name)
                     } else {
                         contextEntry = entry
@@ -2420,6 +2491,61 @@ private fun SelectionActionsBottomSheet(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PickerTopBar(
+    title: String,
+    subtitle: String,
+    searching: Boolean,
+    query: String,
+    onQuery: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onCancel: () -> Unit,
+    onToggleStorage: () -> Unit,
+    onToggleViewSort: () -> Unit
+) {
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF1A1A20)),
+        navigationIcon = {
+            IconButton(onClick = onCancel) {
+                Icon(Icons.Filled.Close, contentDescription = null, tint = Color(0xFFF0F0F4))
+            }
+        },
+        title = {
+            if (searching) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color(0xFFF0F0F4), fontSize = 16.sp),
+                    cursorBrush = SolidColor(Color(0xFFB5B0EB)),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Column(modifier = Modifier.clickable(onClick = onToggleStorage)) {
+                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF0F0F4), maxLines = 1)
+                    Text(subtitle, fontSize = 12.sp, color = Color(0xFF9A9AA6), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        actions = {
+            if (searching) {
+                IconButton(onClick = onCloseSearch) {
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = Color(0xFFF0F0F4))
+                }
+            } else {
+                IconButton(onClick = onOpenSearch) {
+                    Icon(Icons.Filled.Search, contentDescription = null, tint = Color(0xFFF0F0F4))
+                }
+            }
+            IconButton(onClick = onToggleViewSort) {
+                Icon(Icons.Filled.ViewList, contentDescription = null, tint = Color(0xFFF0F0F4))
+            }
+        }
+    )
 }
 
 @Composable

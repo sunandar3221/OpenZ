@@ -167,7 +167,9 @@ data class Strings(
     val keepBoth: String,
     val keepScreenOn: String,
     val clearCache: String,
-    val openSystemFiles: String
+    val openSystemFiles: String,
+    val selectFile: String,
+    val selectFiles: String
 )
 
 private val EN = Strings(
@@ -317,7 +319,9 @@ private val EN = Strings(
     keepBoth = "Keep both",
     keepScreenOn = "Keep screen on",
     clearCache = "Clear cache",
-    openSystemFiles = "Open Files"
+    openSystemFiles = "Open Files",
+    selectFile = "Select file",
+    selectFiles = "Select files"
 )
 
 private val ID = Strings(
@@ -467,7 +471,9 @@ private val ID = Strings(
     keepBoth = "Bersebelahan",
     keepScreenOn = "Biarkan layar tetap menyala",
     clearCache = "Bersihkan cache",
-    openSystemFiles = "Buka Files"
+    openSystemFiles = "Buka Files",
+    selectFile = "Pilih file",
+    selectFiles = "Pilih file"
 )
 
 private val JA = Strings(
@@ -617,7 +623,9 @@ private val JA = Strings(
     keepBoth = "両方保持",
     keepScreenOn = "画面をオンに保つ",
     clearCache = "キャッシュを消去",
-    openSystemFiles = "ファイルを開く"
+    openSystemFiles = "ファイルを開く",
+    selectFile = "ファイルを選択",
+    selectFiles = "ファイルを選択"
 )
 
 private val KO = Strings(
@@ -767,7 +775,9 @@ private val KO = Strings(
     keepBoth = "둘 다 유지",
     keepScreenOn = "화면 켜짐 유지",
     clearCache = "캐시 지우기",
-    openSystemFiles = "파일 앱 열기"
+    openSystemFiles = "파일 앱 열기",
+    selectFile = "파일 선택",
+    selectFiles = "파일 선택"
 )
 
 private val ES = Strings(
@@ -917,7 +927,9 @@ private val ES = Strings(
     keepBoth = "Mantener ambos",
     keepScreenOn = "Mantener pantalla encendida",
     clearCache = "Borrar caché",
-    openSystemFiles = "Abrir Archivos"
+    openSystemFiles = "Abrir Archivos",
+    selectFile = "Seleccionar archivo",
+    selectFiles = "Seleccionar archivos"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {
