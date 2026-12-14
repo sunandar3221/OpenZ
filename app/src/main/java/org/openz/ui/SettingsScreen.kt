@@ -279,7 +279,7 @@ fun SettingsScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 1.9.0", fontSize = 15.sp)
+                Text("OpenZ 1.9.1", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",

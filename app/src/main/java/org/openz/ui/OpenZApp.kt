@@ -774,16 +774,27 @@ private fun OpenZAppContent(
                                     )
                                 }
                             }
+                            val gridVisibleInfo = gridState.layoutInfo.visibleItemsInfo
+                            val gridAvgHeight = if (gridVisibleInfo.isNotEmpty()) {
+                                gridVisibleInfo.map { it.size.height }.average().toFloat()
+                            } else {
+                                200f
+                            }
                             FastScrollbar(
                                 totalItems = filteredEntries.size + if (hasParent) 1 else 0,
-                                visibleItems = gridState.layoutInfo.visibleItemsInfo.size,
+                                visibleItems = gridVisibleInfo.size,
                                 firstVisibleIndex = gridState.firstVisibleItemIndex,
+                                firstVisibleOffsetPx = gridState.firstVisibleItemScrollOffset,
+                                avgItemHeightPx = gridAvgHeight,
                                 isScrollInProgress = gridState.isScrollInProgress,
+                                indexAtViewportY = { y ->
+                                    gridVisibleInfo.firstOrNull { y in it.offset.y..(it.offset.y + it.size.height) }?.index
+                                },
                                 labelForIndex = { idx ->
                                     val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (filteredEntries.size - 1).coerceAtLeast(0))
                                     filteredEntries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                 },
-                                onScrollToIndex = { idx -> gridState.scrollToItem(idx) }
+                                onScrollTo = { idx, offsetPx -> gridState.scrollToItem(idx, offsetPx) }
                             )
                         }
                     } else {
@@ -831,16 +842,27 @@ private fun OpenZAppContent(
                                     }
                                 }
                             }
+                            val listVisibleInfo = listState.layoutInfo.visibleItemsInfo
+                            val listAvgHeight = if (listVisibleInfo.isNotEmpty()) {
+                                listVisibleInfo.map { it.size }.average().toFloat()
+                            } else {
+                                160f
+                            }
                             FastScrollbar(
                                 totalItems = filteredEntries.size + if (hasParent) 1 else 0,
-                                visibleItems = listState.layoutInfo.visibleItemsInfo.size,
+                                visibleItems = listVisibleInfo.size,
                                 firstVisibleIndex = listState.firstVisibleItemIndex,
+                                firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+                                avgItemHeightPx = listAvgHeight,
                                 isScrollInProgress = listState.isScrollInProgress,
+                                indexAtViewportY = { y ->
+                                    listVisibleInfo.firstOrNull { y in it.offset..(it.offset + it.size) }?.index
+                                },
                                 labelForIndex = { idx ->
                                     val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (filteredEntries.size - 1).coerceAtLeast(0))
                                     filteredEntries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                 },
-                                onScrollToIndex = { idx -> listState.scrollToItem(idx) }
+                                onScrollTo = { idx, offsetPx -> listState.scrollToItem(idx, offsetPx) }
                             )
                         }
                     }

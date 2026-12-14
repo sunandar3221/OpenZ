@@ -22,11 +22,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 @Composable
@@ -47,27 +47,44 @@ fun FastScrollbar(
     totalItems: Int,
     visibleItems: Int,
     firstVisibleIndex: Int,
+    firstVisibleOffsetPx: Int,
+    avgItemHeightPx: Float,
     isScrollInProgress: Boolean,
+    indexAtViewportY: (Int) -> Int?,
     labelForIndex: (Int) -> String,
-    onScrollToIndex: suspend (Int) -> Unit,
+    onScrollTo: suspend (index: Int, offsetPx: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (totalItems <= 1 || visibleItems <= 0 || totalItems <= visibleItems) return
 
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
-    var scrubIndex by remember { mutableIntStateOf(firstVisibleIndex) }
     var thumbVisible by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isDragging, isScrollInProgress, firstVisibleIndex) {
+    val latestTotal by rememberUpdatedState(totalItems)
+    val latestVisible by rememberUpdatedState(visibleItems)
+    val latestAvgHeight by rememberUpdatedState(avgItemHeightPx.coerceAtLeast(1f))
+    val latestOnScrollTo by rememberUpdatedState(onScrollTo)
+
+    LaunchedEffect(isDragging, isScrollInProgress, firstVisibleIndex, firstVisibleOffsetPx) {
         if (isDragging || isScrollInProgress) {
             thumbVisible = true
         } else if (thumbVisible) {
             delay(1200L)
             thumbVisible = false
+        }
+    }
+
+    LaunchedEffect(isDragging) {
+        if (!isDragging) return@LaunchedEffect
+        snapshotFlow { dragFraction }.collectLatest { frac ->
+            val maxStart = (latestTotal - latestVisible).coerceAtLeast(1)
+            val exactPos = frac * maxStart
+            val idx = exactPos.toInt().coerceIn(0, latestTotal - 1)
+            val offsetPx = ((exactPos - idx) * latestAvgHeight).roundToInt().coerceAtLeast(0)
+            latestOnScrollTo(idx, offsetPx)
         }
     }
 
@@ -78,40 +95,36 @@ fun FastScrollbar(
     )
 
     val maxStartIndex = (totalItems - visibleItems).coerceAtLeast(1)
-    val listFraction = (firstVisibleIndex.toFloat() / maxStartIndex).coerceIn(0f, 1f)
+    val safeAvgHeight = avgItemHeightPx.coerceAtLeast(1f)
+    val smoothPos = firstVisibleIndex + (firstVisibleOffsetPx / safeAvgHeight).coerceIn(0f, 1f)
+    val listFraction = (smoothPos / maxStartIndex).coerceIn(0f, 1f)
     val activeFraction = if (isDragging) dragFraction else listFraction
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val thumbHeightPx = with(density) { 48.dp.toPx() }
         val bubbleHeightPx = with(density) { 70.dp.toPx() }
         val trackHeightPx = (constraints.maxHeight.toFloat() - thumbHeightPx).coerceAtLeast(1f)
+        val latestTrackHeight by rememberUpdatedState(trackHeightPx)
         val thumbOffsetY = (activeFraction * trackHeightPx).roundToInt()
 
-        // Touch strip on the far right edge
+        // Touch strip on the far right edge (keyed on Unit so fluctuating visibleItems never cancels drag)
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .width(32.dp)
+                .width(36.dp)
                 .fillMaxHeight()
-                .pointerInput(totalItems, maxStartIndex, trackHeightPx) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
                         isDragging = true
-                        fun updateAt(y: Float) {
-                            val frac = ((y - thumbHeightPx / 2f) / trackHeightPx).coerceIn(0f, 1f)
-                            dragFraction = frac
-                            val target = (frac * maxStartIndex).roundToInt().coerceIn(0, totalItems - 1)
-                            scrubIndex = target
-                            scope.launch { onScrollToIndex(target) }
-                        }
-                        updateAt(down.position.y)
+                        dragFraction = ((down.position.y - thumbHeightPx / 2f) / latestTrackHeight).coerceIn(0f, 1f)
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) break
                             change.consume()
-                            updateAt(change.position.y)
+                            dragFraction = ((change.position.y - thumbHeightPx / 2f) / latestTrackHeight).coerceIn(0f, 1f)
                         }
                         isDragging = false
                     }
@@ -138,7 +151,10 @@ fun FastScrollbar(
             val bubbleOffsetY = (thumbOffsetY + (thumbHeightPx - bubbleHeightPx) / 2f)
                 .roundToInt()
                 .coerceIn(0, (constraints.maxHeight - bubbleHeightPx.roundToInt()).coerceAtLeast(0))
-            val label = labelForIndex(scrubIndex)
+            val thumbCenterY = (thumbOffsetY + thumbHeightPx / 2f).roundToInt()
+            val activeIndex = indexAtViewportY(thumbCenterY)
+                ?: (dragFraction * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
+            val label = labelForIndex(activeIndex)
             if (label.isNotEmpty()) {
                 Surface(
                     color = Color(0xFFB5B0EB),
