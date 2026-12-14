@@ -321,9 +321,14 @@ private fun OpenZAppContent(
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbarHost.showSnackbar(it) }
     }
-    LaunchedEffect(state.dir, state.archive) {
+    LaunchedEffect(state.dir, state.archive, state.safStack) {
         selectionMode = SelectionMode.NONE
         activePopup = TopPopup.NONE
+    }
+    LaunchedEffect(state.selected.isEmpty(), selectionMode) {
+        if (selectionMode == SelectionMode.ICON_ONLY && state.selected.isEmpty()) {
+            selectionMode = SelectionMode.NONE
+        }
     }
 
     if (!state.settings.onboardingDone) {
@@ -682,8 +687,8 @@ private fun OpenZAppContent(
 
                 val onItemIconClick: (FsEntry) -> Unit = { entry ->
                     if (selectionMode == SelectionMode.NONE) {
-                        selectionMode = SelectionMode.ICON_ONLY
                         vm.toggleSelect(entry.name)
+                        selectionMode = SelectionMode.ICON_ONLY
                     } else if (selectionMode == SelectionMode.ICON_ONLY &&
                         state.selected.size == 1 &&
                         entry.name in state.selected
