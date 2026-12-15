@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import org.openz.core.archive.ArchiveFormat
@@ -60,6 +61,28 @@ object SafStore {
         prefs.edit().putStringSet(PREF_KEY, mounts.map { "${it.label}|${it.uriString}" }.toSet()).apply()
     }
 
+    private val LIST_PROJECTION = arrayOf(
+        Document.COLUMN_DOCUMENT_ID,
+        Document.COLUMN_DISPLAY_NAME,
+        Document.COLUMN_MIME_TYPE,
+        Document.COLUMN_SIZE,
+        Document.COLUMN_LAST_MODIFIED
+    )
+
+    private val NAME_PROJECTION = arrayOf(
+        Document.COLUMN_DOCUMENT_ID,
+        Document.COLUMN_DISPLAY_NAME
+    )
+
+    private fun childDocumentsUri(context: Context, dirUri: Uri): Uri {
+        val parentDocId = if (DocumentsContract.isDocumentUri(context, dirUri)) {
+            DocumentsContract.getDocumentId(dirUri)
+        } else {
+            DocumentsContract.getTreeDocumentId(dirUri)
+        }
+        return DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, parentDocId)
+    }
+
     fun list(
         context: Context,
         docUri: Uri,
@@ -67,6 +90,40 @@ object SafStore {
         sortBy: SortBy,
         ascending: Boolean
     ): List<FsEntry>? {
+        val fast = runCatching {
+            val childrenUri = childDocumentsUri(context, docUri)
+            context.contentResolver.query(childrenUri, LIST_PROJECTION, null, null, null)?.use { c ->
+                val idIdx = c.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(Document.COLUMN_SIZE)
+                val modIdx = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+                val entries = ArrayList<FsEntry>(c.count.coerceAtLeast(16))
+                while (c.moveToNext()) {
+                    val docId = if (idIdx >= 0) c.getString(idIdx) else null
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    if (docId.isNullOrEmpty() || name.isNullOrEmpty()) continue
+                    if (name.startsWith(".") && !showHidden) continue
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                    val isDir = mime == Document.MIME_TYPE_DIR
+                    val size = if (!isDir && sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                    val modified = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(docUri, docId)
+                    entries += FsEntry(
+                        name = name,
+                        path = childUri.toString(),
+                        isDirectory = isDir,
+                        size = size,
+                        modified = modified,
+                        kind = EntryKind.of(name, isDir),
+                        format = if (isDir) null else ArchiveFormat.detect(name)
+                    )
+                }
+                FileOps.order(entries, sortBy, ascending)
+            }
+        }.getOrNull()
+        if (fast != null) return fast
+
         val dir = DocumentFile.fromTreeUri(context, docUri) ?: return null
         val children = dir.listFiles()
         val entries = ArrayList<FsEntry>(children.size)
@@ -94,11 +151,45 @@ object SafStore {
     }
 
     fun findChild(context: Context, parentUri: Uri, name: String): DocumentFile? {
+        val fast = runCatching {
+            val childrenUri = childDocumentsUri(context, parentUri)
+            context.contentResolver.query(childrenUri, NAME_PROJECTION, null, null, null)?.use { c ->
+                val idIdx = c.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+                while (c.moveToNext()) {
+                    val childName = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    if (childName != null && childName.equals(name, ignoreCase = true)) {
+                        val docId = if (idIdx >= 0) c.getString(idIdx) else null
+                        if (!docId.isNullOrEmpty()) {
+                            return@use DocumentFile.fromSingleUri(
+                                context,
+                                DocumentsContract.buildDocumentUriUsingTree(parentUri, docId)
+                            )
+                        }
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+        if (fast != null) return fast
         val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return null
         return parent.listFiles().firstOrNull { it.name?.equals(name, ignoreCase = true) == true }
     }
 
     fun existingNames(context: Context, parentUri: Uri): Set<String> {
+        val fast = runCatching {
+            val childrenUri = childDocumentsUri(context, parentUri)
+            context.contentResolver.query(childrenUri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+                val names = HashSet<String>(c.count.coerceAtLeast(16))
+                while (c.moveToNext()) {
+                    val n = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    if (!n.isNullOrEmpty()) names += n
+                }
+                names
+            }
+        }.getOrNull()
+        if (fast != null) return fast
         val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return emptySet()
         return parent.listFiles().mapNotNull { it.name }.toSet()
     }
