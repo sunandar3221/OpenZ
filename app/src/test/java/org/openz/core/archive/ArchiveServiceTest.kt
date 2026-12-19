@@ -303,4 +303,36 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun extractSelectedCopiesFolderAndDetectsPassword() {
+        val root = Files.createTempDirectory("openz-extract-sel").toFile()
+        try {
+            val dir = File(root, "dir").apply { mkdirs() }
+            File(dir, "a.txt").writeText("alpha")
+            File(dir, "b.txt").writeText("beta")
+            val other = File(root, "other.txt").apply { writeText("gamma") }
+            val zip = File(root, "locked.zip")
+            ArchiveService.create(listOf(dir, other), zip, ArchiveFormat.ZIP, "pass", 5, { _, _, _ -> }, AtomicBoolean(false))
+
+            val outDir = File(root, "out").apply { mkdirs() }
+            val missing = runCatching {
+                ArchiveService.extractSelected(zip, ArchiveFormat.ZIP, null, "", listOf("dir" to true), outDir, { _, _, _ -> }, AtomicBoolean(false))
+            }.exceptionOrNull()
+            assertTrue(missing is PasswordRequiredException)
+
+            val wrong = runCatching {
+                ArchiveService.extractSelected(zip, ArchiveFormat.ZIP, "wrong", "", listOf("dir" to true), outDir, { _, _, _ -> }, AtomicBoolean(false))
+            }.exceptionOrNull()
+            assertTrue(wrong is WrongPasswordException)
+
+            val errs = ArchiveService.extractSelected(zip, ArchiveFormat.ZIP, "pass", "", listOf("dir" to true), outDir, { _, _, _ -> }, AtomicBoolean(false))
+            assertTrue(errs.isEmpty())
+            assertEquals("alpha", File(outDir, "dir/a.txt").readText())
+            assertEquals("beta", File(outDir, "dir/b.txt").readText())
+            assertFalse(File(outDir, "other.txt").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

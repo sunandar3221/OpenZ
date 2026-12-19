@@ -1138,6 +1138,10 @@ private fun OpenZAppContent(
                 vm.toggleSelect(entry.name)
                 dialog = AppDialog.Compress
             },
+            onCopy = {
+                tappedFile = null
+                vm.copySingle(entry, move = false)
+            },
             onInfo = {
                 tappedFile = null
                 dialog = AppDialog.Properties(entry)
@@ -2029,6 +2033,7 @@ private fun FileTapBottomSheet(
     onCompressZip: () -> Unit,
     onCompress7z: () -> Unit,
     onCompress: () -> Unit,
+    onCopy: () -> Unit,
     onInfo: () -> Unit
 ) {
     val s = LocalStrings.current
@@ -2116,6 +2121,8 @@ private fun FileTapBottomSheet(
                             SheetActionRow(Icons.Filled.FileDownload, s.compressToZip, onCompressZip)
                             SheetActionRow(Icons.Filled.FileDownload, s.compressTo7z, onCompress7z)
                             SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
+                        } else {
+                            SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
                         }
                         SheetActionRow(Icons.Filled.Info, s.information, onInfo)
                     }
@@ -2192,8 +2199,8 @@ private fun ItemContextBottomSheet(
                     SheetActionRow(Icons.Filled.Archive, s.compress, onCompress)
                 }
                 SheetActionRow(Icons.Filled.Info, "Information", onInfo)
+                SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
                 if (!inArchive) {
-                    SheetActionRow(Icons.Filled.ContentCopy, "Copy", onCopy)
                     SheetActionRow(Icons.Filled.ContentCut, "Cut", onCut)
                     SheetActionRow(Icons.Filled.Delete, "Delete", onDelete)
                     SheetActionRow(Icons.Filled.Edit, "Rename", onRename)
@@ -2469,8 +2476,8 @@ private fun SelectionActionsBottomSheet(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
                 )
                 HorizontalDivider(thickness = 1.dp, color = Color(0xFF484858))
+                SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
                 if (!state.inArchive) {
-                    SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
                     SheetActionRow(Icons.Filled.ContentCut, s.cut, onMove)
                     SheetActionRow(Icons.Filled.Archive, s.compress, onCompress)
                 }

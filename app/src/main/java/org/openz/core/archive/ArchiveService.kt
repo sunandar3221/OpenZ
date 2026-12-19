@@ -1085,6 +1085,217 @@ object ArchiveService {
         return false
     }
 
+    /**
+     * Extracts only the selected files/folders (relative to [innerBase]) into [destDir].
+     * Detects password errors and throws [PasswordRequiredException] or [WrongPasswordException].
+     */
+    fun extractSelected(
+        file: File,
+        format: ArchiveFormat,
+        password: String?,
+        innerBase: String,
+        selectedEntries: List<Pair<String, Boolean>>,
+        destDir: File,
+        report: Reporter,
+        cancelled: AtomicBoolean
+    ): List<String> {
+        if (selectedEntries.isEmpty()) return emptyList()
+        val normBase = innerBase.replace('\\', '/').trim('/')
+        val basePrefix = if (normBase.isEmpty()) "" else "$normBase/"
+
+        fun relPath(rawName: String): String? {
+            val cleaned = rawName.replace('\\', '/').trimStart('/').trimEnd('/')
+            if (cleaned.isEmpty()) return null
+            val matched = selectedEntries.any { (selPath, isDir) ->
+                val normSel = selPath.replace('\\', '/').trimStart('/').trimEnd('/')
+                if (isDir) cleaned == normSel || cleaned.startsWith("$normSel/")
+                else cleaned == normSel
+            }
+            if (!matched) return null
+            val rel = if (basePrefix.isNotEmpty() && cleaned.startsWith(basePrefix)) {
+                cleaned.removePrefix(basePrefix)
+            } else {
+                cleaned
+            }
+            return rel.ifEmpty { null }
+        }
+
+        val errors = ArrayList<String>()
+        when (format) {
+            ArchiveFormat.ZIP -> {
+                val zip = zipFile(file, password)
+                val headers = try {
+                    zip.fileHeaders
+                } catch (e: Exception) {
+                    throw mapZipError(e, password)
+                }
+                val matchedHeaders = headers.mapNotNull { h -> relPath(h.fileName)?.let { h to it } }
+                val totalBytes = matchedHeaders.sumOf { it.first.uncompressedSize.coerceAtLeast(0L) }.coerceAtLeast(1L)
+                var doneBytes = 0L
+                for ((h, rel) in matchedHeaders) {
+                    if (cancelled.get()) break
+                    report(rel, (doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100), 100)
+                    val target = try {
+                        safeResolve(destDir, rel)
+                    } catch (e: Exception) {
+                        errors += "$rel: ${e.message}"
+                        continue
+                    }
+                    if (h.isDirectory) {
+                        WriteAccess.mkdirs(target)
+                        continue
+                    }
+                    if (h.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
+                    try {
+                        zip.getInputStream(h).use { input ->
+                            BufferedOutputStream(WriteAccess.open(target), FileOps.DEFAULT_BUFFER).use { out ->
+                                copyWithProgress(input, out, rel, doneBytes, totalBytes, report) { added ->
+                                    doneBytes += added
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        target.delete()
+                        if (isPasswordError(e) || (!password.isNullOrEmpty() && (h.isEncrypted || isCorruptOrDecompressError(e)))) {
+                            throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                        }
+                        errors += "$rel: ${e.message}"
+                    }
+                }
+            }
+            ArchiveFormat.SEVEN_ZIP -> {
+                sevenZip(file, password).use { zf ->
+                    var entry = zf.nextEntry
+                    val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+                    var done = 0
+                    while (entry != null) {
+                        if (cancelled.get()) break
+                        val rel = relPath(entry.name)
+                        if (rel == null) {
+                            entry = zf.nextEntry
+                            continue
+                        }
+                        done++
+                        report(rel, done, 0)
+                        val target = try {
+                            safeResolve(destDir, rel)
+                        } catch (e: Exception) {
+                            errors += "$rel: ${e.message}"
+                            entry = zf.nextEntry
+                            continue
+                        }
+                        if (entry.isDirectory) {
+                            WriteAccess.mkdirs(target)
+                        } else {
+                            try {
+                                WriteAccess.open(target).use { out ->
+                                    while (true) {
+                                        val read = zf.read(buffer)
+                                        if (read < 0) break
+                                        out.write(buffer, 0, read)
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                target.delete()
+                                if (isPasswordError(e) || (!password.isNullOrEmpty() && isCorruptOrDecompressError(e))) {
+                                    throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                                }
+                                errors += "$rel: ${e.message}"
+                            }
+                        }
+                        entry = zf.nextEntry
+                    }
+                }
+            }
+            ArchiveFormat.RAR -> {
+                if (Rar5Archive.isRar5(file)) {
+                    for ((selPath, isDir) in selectedEntries) {
+                        if (cancelled.get()) break
+                        if (isDir) continue
+                        val rel = relPath(selPath) ?: continue
+                        val target = safeResolve(destDir, rel)
+                        report(rel, 1, 1)
+                        try {
+                            Rar5Archive.extractEntry(file, selPath.replace('\\', '/').trimStart('/'), target)
+                        } catch (e: Exception) {
+                            target.delete()
+                            errors += "$rel: ${e.message}"
+                        }
+                    }
+                } else {
+                    val archive = Archive(file)
+                    try {
+                        if (!password.isNullOrEmpty()) archive.setPassword(password)
+                        val headers = archive.fileHeaders ?: emptyList()
+                        var done = 0
+                        for (h in headers) {
+                            if (cancelled.get()) break
+                            val rel = relPath(h.fileName) ?: continue
+                            done++
+                            report(rel, done, 0)
+                            val target = try {
+                                safeResolve(destDir, rel)
+                            } catch (e: Exception) {
+                                errors += "$rel: ${e.message}"
+                                continue
+                            }
+                            if (h.isDirectory) {
+                                WriteAccess.mkdirs(target)
+                                continue
+                            }
+                            if (h.isEncrypted && password.isNullOrEmpty()) throw PasswordRequiredException()
+                            try {
+                                WriteAccess.open(target).use { out -> archive.extractFile(h, out) }
+                            } catch (e: Exception) {
+                                target.delete()
+                                if (isPasswordError(e) || (!password.isNullOrEmpty() && (h.isEncrypted || isCorruptOrDecompressError(e)))) {
+                                    throw if (password.isNullOrEmpty()) PasswordRequiredException() else WrongPasswordException()
+                                }
+                                errors += "$rel: ${e.message}"
+                            }
+                        }
+                    } finally {
+                        archive.close()
+                    }
+                }
+            }
+            else -> {
+                TarArchiveInputStream(tarInput(file, format)).use { tin ->
+                    var entry: TarArchiveEntry? = tin.nextEntry
+                    var done = 0
+                    while (entry != null) {
+                        if (cancelled.get()) break
+                        val rel = relPath(entry.name)
+                        if (rel == null) {
+                            entry = tin.nextEntry
+                            continue
+                        }
+                        done++
+                        report(rel, done, 0)
+                        val target = try {
+                            safeResolve(destDir, rel)
+                        } catch (e: Exception) {
+                            errors += "$rel: ${e.message}"
+                            entry = tin.nextEntry
+                            continue
+                        }
+                        try {
+                            if (entry.isDirectory) {
+                                WriteAccess.mkdirs(target)
+                            } else {
+                                WriteAccess.open(target).use { out -> tin.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                            }
+                        } catch (e: Exception) {
+                            errors += "$rel: ${e.message}"
+                        }
+                        entry = tin.nextEntry
+                    }
+                }
+            }
+        }
+        return errors
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Resolves [entryName] under [root], refusing absolute paths and `..` segments (zip-slip). */

@@ -65,13 +65,23 @@ data class ArchiveState(
 }
 
 @Immutable
+data class ArchiveCopySource(
+    val archiveFile: File,
+    val archiveName: String,
+    val format: ArchiveFormat,
+    val password: String?,
+    val innerBase: String,
+    val entries: List<Pair<String, Boolean>>
+)
+
 data class Clipboard(
     val files: List<File>,
     val move: Boolean,
     val sourceDir: String,
-    val safItems: List<Pair<String, Uri>> = emptyList()
+    val safItems: List<Pair<String, Uri>> = emptyList(),
+    val archiveSource: ArchiveCopySource? = null
 ) {
-    val totalCount: Int get() = files.size + safItems.size
+    val totalCount: Int get() = files.size + safItems.size + (archiveSource?.entries?.size ?: 0)
 }
 
 enum class FileConflictAction { OVERWRITE, KEEP_BOTH, CANCEL }
@@ -1202,8 +1212,29 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun copySelection(move: Boolean) {
         val state = _ui.value
-        if (state.inArchive) {
-            message("Entries inside an archive are read-only")
+        val archive = state.archive
+        if (archive != null) {
+            if (move) {
+                message("Entries inside an archive can only be copied")
+                return
+            }
+            val sel = state.selection.map { it.path to it.isDirectory }
+            if (sel.isEmpty()) return
+            val src = ArchiveCopySource(
+                archiveFile = archive.file,
+                archiveName = archive.name,
+                format = archive.format,
+                password = archive.password,
+                innerBase = archive.innerPath,
+                entries = sel
+            )
+            _ui.update {
+                it.copy(
+                    clipboard = Clipboard(emptyList(), false, archive.file.absolutePath, archiveSource = src),
+                    selected = emptySet()
+                )
+            }
+            message("Copied ${sel.size} item(s) from ${archive.name}")
             return
         }
         if (state.inSaf) {
@@ -1226,11 +1257,98 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         message(if (move) "Ready to move ${files.size} item(s)" else "Copied ${files.size} item(s)")
     }
 
-    fun paste() {
+    fun paste(passwordOverride: String? = null) {
         val state = _ui.value
         val clip = state.clipboard ?: return
         if (state.inArchive) {
             message("Cannot paste inside an archive")
+            return
+        }
+        val archSrc = clip.archiveSource
+        if (archSrc != null) {
+            val usePw = passwordOverride ?: archSrc.password
+            if (state.inSaf) {
+                val destUri = Uri.parse(state.safStack.last().second)
+                startTask("Copying from ${archSrc.archiveName}") { task ->
+                    val tempDir = File(context.cacheDir, "archcopy/${System.currentTimeMillis()}").apply { mkdirs() }
+                    try {
+                        val extractErr = withContext(Dispatchers.IO) {
+                            runCatching {
+                                ArchiveService.extractSelected(
+                                    archSrc.archiveFile, archSrc.format, usePw,
+                                    archSrc.innerBase, archSrc.entries, tempDir,
+                                    { d, c, t -> task.report(d, c, t) }, task.cancelled
+                                )
+                            }
+                        }
+                        val err = extractErr.exceptionOrNull()
+                        if (err is PasswordRequiredException || err is WrongPasswordException) {
+                            if (err is WrongPasswordException) message("Wrong password")
+                            pendingPasswordAction = { pw -> paste(pw) }
+                            val prompt = if (err is WrongPasswordException) {
+                                "Wrong password — try again for ${archSrc.archiveName}"
+                            } else {
+                                "Password for ${archSrc.archiveName}"
+                            }
+                            _ui.update { it.copy(passwordPrompt = prompt) }
+                            return@startTask
+                        }
+                        val errors = ArrayList<String>(extractErr.getOrDefault(emptyList()))
+                        if (err != null) errors += (err.message ?: "Extract failed")
+                        if (errors.isEmpty()) {
+                            withContext(Dispatchers.IO) {
+                                tempDir.listFiles()?.forEach { child ->
+                                    if (!task.cancelled.get()) {
+                                        errors += SafStore.copyLocalToSaf(context, child, destUri, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                                    }
+                                }
+                            }
+                        }
+                        if (errors.isEmpty()) {
+                            _ui.update { it.copy(clipboard = null) }
+                            message("Copied")
+                        } else {
+                            message("${errors.size} item(s) failed")
+                        }
+                    } finally {
+                        tempDir.deleteRecursively()
+                    }
+                }
+            } else {
+                val dest = File(state.dir)
+                startTask("Copying from ${archSrc.archiveName}") { task ->
+                    val extractErr = withContext(Dispatchers.IO) {
+                        runCatching {
+                            ArchiveService.extractSelected(
+                                archSrc.archiveFile, archSrc.format, usePw,
+                                archSrc.innerBase, archSrc.entries, dest,
+                                { d, c, t -> task.report(d, c, t) }, task.cancelled
+                            )
+                        }
+                    }
+                    val err = extractErr.exceptionOrNull()
+                    if (err is PasswordRequiredException || err is WrongPasswordException) {
+                        if (err is WrongPasswordException) message("Wrong password")
+                        pendingPasswordAction = { pw -> paste(pw) }
+                        val prompt = if (err is WrongPasswordException) {
+                            "Wrong password — try again for ${archSrc.archiveName}"
+                        } else {
+                            "Password for ${archSrc.archiveName}"
+                        }
+                        _ui.update { it.copy(passwordPrompt = prompt) }
+                        return@startTask
+                    }
+                    val errors = extractErr.getOrNull()
+                    if (errors == null) {
+                        message(err?.message ?: "Copy failed")
+                    } else if (errors.isEmpty()) {
+                        _ui.update { it.copy(clipboard = null) }
+                        message("Copied")
+                    } else {
+                        message("${errors.size} item(s) failed")
+                    }
+                }
+            }
             return
         }
         if (state.inSaf) {
@@ -1382,8 +1500,24 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun copySingle(entry: FsEntry, move: Boolean) {
-        if (_ui.value.inArchive) {
-            message("Entries inside an archive are read-only")
+        val archive = _ui.value.archive
+        if (archive != null) {
+            if (move) {
+                message("Entries inside an archive can only be copied")
+                return
+            }
+            val src = ArchiveCopySource(
+                archiveFile = archive.file,
+                archiveName = archive.name,
+                format = archive.format,
+                password = archive.password,
+                innerBase = archive.innerPath,
+                entries = listOf(entry.path to entry.isDirectory)
+            )
+            _ui.update {
+                it.copy(clipboard = Clipboard(emptyList(), false, archive.file.absolutePath, archiveSource = src))
+            }
+            message("Copied ${entry.name} from ${archive.name}")
             return
         }
         val file = entry.toFile()
