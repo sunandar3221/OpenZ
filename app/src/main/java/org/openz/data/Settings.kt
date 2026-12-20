@@ -19,7 +19,8 @@ data class Settings(
     val language: String = "auto",
     val favorites: Set<String> = emptySet(),
     val savedPasswords: Set<String> = emptySet(),
-    val onboardingDone: Boolean = false
+    val onboardingDone: Boolean = false,
+    val autoCleanCache: Boolean = true
 ) {
     companion object {
         // sortBy and ascending always reset to default on app restart.
@@ -45,7 +46,8 @@ data class Settings(
                 language = p.getString("language", "auto") ?: "auto",
                 favorites = p.getStringSet("favorites", emptySet())?.toSet() ?: emptySet(),
                 savedPasswords = p.getStringSet("saved_passwords", emptySet())?.toSet() ?: emptySet(),
-                onboardingDone = p.getBoolean("onboarding_done", false)
+                onboardingDone = p.getBoolean("onboarding_done", false),
+                autoCleanCache = p.getBoolean("auto_clean_cache", true)
             )
         }
     }
@@ -62,6 +64,7 @@ data class Settings(
             .putStringSet("favorites", favorites)
             .putStringSet("saved_passwords", savedPasswords)
             .putBoolean("onboarding_done", onboardingDone)
+            .putBoolean("auto_clean_cache", autoCleanCache)
             .apply()
     }
 }

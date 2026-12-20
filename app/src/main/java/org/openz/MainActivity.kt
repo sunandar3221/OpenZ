@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.refreshPrivilege()
+        vm.onAppResumed()
     }
 
     /** Handles "open with OpenZ" handovers: content:// from SAF/other apps and file:// paths. */

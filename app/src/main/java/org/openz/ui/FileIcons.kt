@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,7 @@ private val apkIconCache = LruCache<String, ImageBitmap>(120)
 private val appIconCache = LruCache<String, ImageBitmap>(128)
 private val missingAppIcons = java.util.Collections.synchronizedSet(HashSet<String>())
 private val archiveThumbCache = LruCache<String, ImageBitmap>(80)
+private val SPLIT_APK_EXTS = setOf("xapk", "apks", "apkm")
 
 private fun isAppDataFolder(path: String): Boolean {
     val parent = path.substringBeforeLast('/', "").lowercase()
@@ -168,16 +170,19 @@ fun ParentFolderIcon(size: Dp) {
 @Composable
 fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp, archive: ArchiveState? = null) {
     val context = LocalContext.current
-    val ext = entry.name.substringAfterLast('.', "").lowercase()
+    val ext = remember(entry.name) { entry.name.substringAfterLast('.', "").lowercase() }
     Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
         when {
             !inArchive && entry.kind == EntryKind.IMAGE -> {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
+                val imageRequest = remember(context, entry.path, entry.modified) {
+                    ImageRequest.Builder(context)
                         .data(File(entry.path))
                         .size(128, 128)
                         .crossfade(false)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = null,
                     modifier = Modifier
                         .size(size * 0.92f)
@@ -254,7 +259,7 @@ fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp, archive: Arch
                     )
                 }
             }
-            ext in setOf("xapk", "apks", "apkm") -> {
+            ext in SPLIT_APK_EXTS -> {
                 DogEarDocIcon(
                     size = size,
                     bodyColor = Color(0xFF3DDC84),

@@ -74,6 +74,27 @@ object SafStore {
         Document.COLUMN_DISPLAY_NAME
     )
 
+    private val COUNT_PROJECTION = arrayOf(
+        Document.COLUMN_DISPLAY_NAME
+    )
+
+    fun countChildren(context: Context, dirUri: Uri, showHidden: Boolean): Int {
+        return runCatching {
+            val childrenUri = childDocumentsUri(context, dirUri)
+            context.contentResolver.query(childrenUri, COUNT_PROJECTION, null, null, null)?.use { c ->
+                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+                var count = 0
+                while (c.moveToNext()) {
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    if (name.isNullOrEmpty()) continue
+                    if (name.startsWith(".") && !showHidden) continue
+                    count++
+                }
+                count
+            } ?: -1
+        }.getOrDefault(-1)
+    }
+
     private fun childDocumentsUri(context: Context, dirUri: Uri): Uri {
         val parentDocId = if (DocumentsContract.isDocumentUri(context, dirUri)) {
             DocumentsContract.getDocumentId(dirUri)
@@ -414,7 +435,13 @@ object SafStore {
         if (!ok) errors += targetName else report(targetName, 1, 1)
     }
 
-    fun copyToCache(context: Context, docUri: Uri, name: String): File? {
+    fun copyToCache(
+        context: Context,
+        docUri: Uri,
+        name: String,
+        onBytes: ((Long) -> Unit)? = null,
+        cancelled: AtomicBoolean? = null
+    ): File? {
         val dir = File(context.cacheDir, "saf").apply { mkdirs() }
         val existing = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
         if (existing.size >= 10) {
@@ -424,8 +451,26 @@ object SafStore {
         val target = File(dir, "${System.currentTimeMillis()}-$safeName")
         return runCatching {
             val input = context.contentResolver.openInputStream(docUri) ?: return null
-            input.use { src -> target.outputStream().use { src.copyTo(it) } }
+            val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
+            var copied = 0L
+            input.use { src ->
+                target.outputStream().use { dst ->
+                    while (true) {
+                        if (cancelled?.get() == true) {
+                            target.delete()
+                            return null
+                        }
+                        val read = src.read(buffer)
+                        if (read < 0) break
+                        dst.write(buffer, 0, read)
+                        copied += read
+                        onBytes?.invoke(copied)
+                    }
+                }
+            }
             target.takeIf { it.exists() }
+        }.onFailure {
+            target.delete()
         }.getOrNull()
     }
 }

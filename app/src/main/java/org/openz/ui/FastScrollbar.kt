@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import org.openz.core.model.FsEntry
 import kotlin.math.roundToInt
 
 @Composable
@@ -68,7 +72,7 @@ fun FastScrollbar(
     val latestAvgHeight by rememberUpdatedState(avgItemHeightPx.coerceAtLeast(1f))
     val latestOnScrollTo by rememberUpdatedState(onScrollTo)
 
-    LaunchedEffect(isDragging, isScrollInProgress, firstVisibleIndex, firstVisibleOffsetPx) {
+    LaunchedEffect(isDragging, isScrollInProgress) {
         if (isDragging || isScrollInProgress) {
             thumbVisible = true
         } else if (thumbVisible) {
@@ -178,4 +182,102 @@ fun FastScrollbar(
             }
         }
     }
+}
+
+private data class ScrollMetrics(
+    val visibleItems: Int,
+    val firstVisibleIndex: Int,
+    val firstVisibleOffsetPx: Int,
+    val avgItemHeightPx: Float,
+    val isScrollInProgress: Boolean
+)
+
+@Composable
+fun ListFastScrollbar(
+    listState: LazyListState,
+    entries: List<FsEntry>,
+    hasParent: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val metrics by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo.visibleItemsInfo
+            val avgHeight = if (info.isNotEmpty()) {
+                var sum = 0
+                for (i in info.indices) sum += info[i].size
+                sum.toFloat() / info.size
+            } else {
+                160f
+            }
+            ScrollMetrics(
+                visibleItems = info.size,
+                firstVisibleIndex = listState.firstVisibleItemIndex,
+                firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+                avgItemHeightPx = avgHeight,
+                isScrollInProgress = listState.isScrollInProgress
+            )
+        }
+    }
+    FastScrollbar(
+        totalItems = entries.size + if (hasParent) 1 else 0,
+        visibleItems = metrics.visibleItems,
+        firstVisibleIndex = metrics.firstVisibleIndex,
+        firstVisibleOffsetPx = metrics.firstVisibleOffsetPx,
+        avgItemHeightPx = metrics.avgItemHeightPx,
+        isScrollInProgress = metrics.isScrollInProgress,
+        indexAtViewportY = { y ->
+            listState.layoutInfo.visibleItemsInfo.firstOrNull { y in it.offset..(it.offset + it.size) }?.index
+        },
+        labelForIndex = { idx ->
+            val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+            entries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+        },
+        onScrollTo = { idx, offsetPx -> listState.scrollToItem(idx, offsetPx) },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun GridFastScrollbar(
+    gridState: LazyGridState,
+    entries: List<FsEntry>,
+    hasParent: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val metrics by remember(gridState) {
+        derivedStateOf {
+            val info = gridState.layoutInfo.visibleItemsInfo
+            val avgHeight = if (info.isNotEmpty()) {
+                var sum = 0
+                for (i in info.indices) sum += info[i].size.height
+                sum.toFloat() / info.size
+            } else {
+                200f
+            }
+            ScrollMetrics(
+                visibleItems = info.size,
+                firstVisibleIndex = gridState.firstVisibleItemIndex,
+                firstVisibleOffsetPx = gridState.firstVisibleItemScrollOffset,
+                avgItemHeightPx = avgHeight,
+                isScrollInProgress = gridState.isScrollInProgress
+            )
+        }
+    }
+    FastScrollbar(
+        totalItems = entries.size + if (hasParent) 1 else 0,
+        visibleItems = metrics.visibleItems,
+        firstVisibleIndex = metrics.firstVisibleIndex,
+        firstVisibleOffsetPx = metrics.firstVisibleOffsetPx,
+        avgItemHeightPx = metrics.avgItemHeightPx,
+        isScrollInProgress = metrics.isScrollInProgress,
+        indexAtViewportY = { y ->
+            gridState.layoutInfo.visibleItemsInfo.firstOrNull { y in it.offset.y..(it.offset.y + it.size.height) }?.index
+        },
+        labelForIndex = { idx ->
+            val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+            entries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+        },
+        onScrollTo = { idx, offsetPx -> gridState.scrollToItem(idx, offsetPx) },
+        modifier = modifier
+    )
 }

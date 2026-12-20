@@ -419,6 +419,7 @@ private fun OpenZAppContent(
             onLanguage = vm::setLanguage,
             onAddPassword = vm::addSavedPassword,
             onClearPasswords = vm::clearSavedPasswords,
+            onAutoCleanCache = vm::setAutoCleanCache,
             onClearCache = vm::clearCache,
             onRequestShizuku = vm::requestShizuku,
             onTestShizuku = vm::testShizuku
@@ -723,7 +724,13 @@ private fun OpenZAppContent(
                 }
             }
             Column(modifier = Modifier.fillMaxSize()) {
-                AnimatedVisibility(visible = !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.15f || userRefreshing)) {
+                val showStorageStrip by remember(inMultiSelect, searching, state.inArchive, userRefreshing) {
+                    derivedStateOf {
+                        !inMultiSelect && !searching && !state.inArchive &&
+                            (pullState.distanceFraction > 0.15f || userRefreshing)
+                    }
+                }
+                AnimatedVisibility(visible = showStorageStrip) {
                     StorageInfoStrip(
                         dir = File(state.dir),
                         itemCount = filteredEntries.size
@@ -842,40 +849,24 @@ private fun OpenZAppContent(
                                 }
                                 gridItems(
                                     items = filteredEntries,
-                                    key = { it.path }
+                                    key = { it.path },
+                                    contentType = { it.kind }
                                 ) { entry ->
                                     EntryGridItem(
                                         entry = entry,
                                         selected = entry.name in state.selected,
                                         inArchive = state.inArchive,
                                         archive = state.archive,
-                                        onIconClick = { onItemIconClick(entry) },
-                                        onClick = { onItemRowClick(entry) },
-                                        onLongClick = { onItemLongClick(entry) }
+                                        onIconClick = onItemIconClick,
+                                        onClick = onItemRowClick,
+                                        onLongClick = onItemLongClick
                                     )
                                 }
                             }
-                            val gridVisibleInfo = gridState.layoutInfo.visibleItemsInfo
-                            val gridAvgHeight = if (gridVisibleInfo.isNotEmpty()) {
-                                gridVisibleInfo.map { it.size.height }.average().toFloat()
-                            } else {
-                                200f
-                            }
-                            FastScrollbar(
-                                totalItems = filteredEntries.size + if (hasParent) 1 else 0,
-                                visibleItems = gridVisibleInfo.size,
-                                firstVisibleIndex = gridState.firstVisibleItemIndex,
-                                firstVisibleOffsetPx = gridState.firstVisibleItemScrollOffset,
-                                avgItemHeightPx = gridAvgHeight,
-                                isScrollInProgress = gridState.isScrollInProgress,
-                                indexAtViewportY = { y ->
-                                    gridVisibleInfo.firstOrNull { y in it.offset.y..(it.offset.y + it.size.height) }?.index
-                                },
-                                labelForIndex = { idx ->
-                                    val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (filteredEntries.size - 1).coerceAtLeast(0))
-                                    filteredEntries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-                                },
-                                onScrollTo = { idx, offsetPx -> gridState.scrollToItem(idx, offsetPx) }
+                            GridFastScrollbar(
+                                gridState = gridState,
+                                entries = filteredEntries,
+                                hasParent = hasParent
                             )
                         }
                     } else {
@@ -906,9 +897,9 @@ private fun OpenZAppContent(
                                         inArchive = state.inArchive,
                                         archive = state.archive,
                                         compact = compact,
-                                        onIconClick = { onItemIconClick(entry) },
-                                        onClick = { onItemRowClick(entry) },
-                                        onLongClick = { onItemLongClick(entry) }
+                                        onIconClick = onItemIconClick,
+                                        onClick = onItemRowClick,
+                                        onLongClick = onItemLongClick
                                     )
                                 }
                                 if (filteredEntries.isEmpty()) {
@@ -923,27 +914,10 @@ private fun OpenZAppContent(
                                     }
                                 }
                             }
-                            val listVisibleInfo = listState.layoutInfo.visibleItemsInfo
-                            val listAvgHeight = if (listVisibleInfo.isNotEmpty()) {
-                                listVisibleInfo.map { it.size }.average().toFloat()
-                            } else {
-                                160f
-                            }
-                            FastScrollbar(
-                                totalItems = filteredEntries.size + if (hasParent) 1 else 0,
-                                visibleItems = listVisibleInfo.size,
-                                firstVisibleIndex = listState.firstVisibleItemIndex,
-                                firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
-                                avgItemHeightPx = listAvgHeight,
-                                isScrollInProgress = listState.isScrollInProgress,
-                                indexAtViewportY = { y ->
-                                    listVisibleInfo.firstOrNull { y in it.offset..(it.offset + it.size) }?.index
-                                },
-                                labelForIndex = { idx ->
-                                    val entryIdx = (idx - if (hasParent) 1 else 0).coerceIn(0, (filteredEntries.size - 1).coerceAtLeast(0))
-                                    filteredEntries.getOrNull(entryIdx)?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-                                },
-                                onScrollTo = { idx, offsetPx -> listState.scrollToItem(idx, offsetPx) }
+                            ListFastScrollbar(
+                                listState = listState,
+                                entries = filteredEntries,
+                                hasParent = hasParent
                             )
                         }
                     }
@@ -1104,7 +1078,7 @@ private fun OpenZAppContent(
             },
             onOpenWith = {
                 tappedFile = null
-                vm.openWithChooser(entry.toFile())
+                vm.openWithEntry(entry)
             },
             onEditText = {
                 tappedFile = null
@@ -1170,7 +1144,7 @@ private fun OpenZAppContent(
             },
             onOpenWith = {
                 contextEntry = null
-                vm.openWithChooser(entry.toFile())
+                vm.openWithEntry(entry)
             },
             onEditText = {
                 contextEntry = null
@@ -1456,15 +1430,18 @@ private fun BrowserTopBar(
     onAbout: () -> Unit
 ) {
     val dirFile = File(state.dir)
-    val title = if (state.inArchive) {
-        state.archive?.name ?: "Archive"
-    } else {
-        dirFile.name.ifEmpty { "/" }
+    val title = when {
+        state.inArchive -> state.archive?.name ?: "Archive"
+        state.inSaf -> state.safStack.lastOrNull()?.first ?: "SAF"
+        else -> dirFile.name.ifEmpty { "/" }
     }
-    val subtitle = if (state.inArchive) {
-        state.archive?.innerPath?.ifEmpty { "/" } ?: "/"
-    } else {
-        dirFile.parentFile?.absolutePath ?: "/"
+    val subtitle = when {
+        state.inArchive -> state.archive?.innerPath?.ifEmpty { "/" } ?: "/"
+        state.inSaf -> {
+            val parentPath = state.safStack.dropLast(1).joinToString("/") { it.first }
+            if (parentPath.isEmpty()) "SAF" else "SAF/$parentPath"
+        }
+        else -> dirFile.parentFile?.absolutePath ?: "/"
     }
 
     TopAppBar(
@@ -2651,25 +2628,31 @@ private fun EntryRow(
     inArchive: Boolean,
     archive: ArchiveState? = null,
     compact: Boolean,
-    onIconClick: () -> Unit,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onIconClick: (FsEntry) -> Unit,
+    onClick: (FsEntry) -> Unit,
+    onLongClick: (FsEntry) -> Unit
 ) {
     val s = LocalStrings.current
     val background = if (selected) Color(0xFF58578A) else Color.Transparent
     val metaColor = if (selected) Color(0xFFD2D2E6) else Color(0xFF9A9AA6)
+    val metaText = remember(entry.isDirectory, entry.childCount, entry.size, entry.packedSize, inArchive, s) {
+        leftMeta(entry, inArchive, s)
+    }
+    val dateText = remember(entry.modified) {
+        FileOps.shortDate(entry.modified)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(background)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = { onClick(entry) }, onLongClick = { onLongClick(entry) })
             .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onIconClick)
+                .clickable(onClick = { onIconClick(entry) })
         ) {
             EntryLeadingIcon(entry = entry, inArchive = inArchive, size = if (compact) 32.dp else 42.dp, archive = archive)
         }
@@ -2689,13 +2672,13 @@ private fun EntryRow(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = leftMeta(entry, inArchive, s),
+                        text = metaText,
                         fontSize = 12.sp,
                         color = metaColor,
                         maxLines = 1
                     )
                     Text(
-                        text = FileOps.shortDate(entry.modified),
+                        text = dateText,
                         fontSize = 12.sp,
                         color = metaColor,
                         maxLines = 1
@@ -2722,23 +2705,23 @@ private fun EntryGridItem(
     selected: Boolean,
     inArchive: Boolean,
     archive: ArchiveState? = null,
-    onIconClick: () -> Unit,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onIconClick: (FsEntry) -> Unit,
+    onClick: (FsEntry) -> Unit,
+    onLongClick: (FsEntry) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) Color(0xFF58578A) else Color.Transparent)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = { onClick(entry) }, onLongClick = { onLongClick(entry) })
             .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onIconClick)
+                .clickable(onClick = { onIconClick(entry) })
         ) {
             EntryLeadingIcon(entry = entry, inArchive = inArchive, size = 44.dp, archive = archive)
         }
