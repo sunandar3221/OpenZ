@@ -3,11 +3,7 @@ package org.openz.core.archive
 /**
  * Archive formats OpenZ can read and/or write.
  *
- * Read support comes from three engines:
- *  - ZIP family  -> zip4j (AES, split volumes)
- *  - TAR family  -> Apache Commons Compress (+ XZ for Java)
- *  - 7Z / RAR4   -> Commons Compress (read/write 7Z) / junrar (read RAR4)
- *  - RAR5        -> libarchive through `me.zhanghai.android.libarchive` (read only)
+ * Read and write support is backed by the native Rust engine (`openz_engine` via JNI).
  */
 enum class ArchiveFormat(
     val label: String,
@@ -21,17 +17,22 @@ enum class ArchiveFormat(
     TAR_GZ("TAR.GZ", "tar.gz", true),
     TAR_BZ2("TAR.BZ2", "tar.bz2", true),
     TAR_XZ("TAR.XZ", "tar.xz", true),
+    TAR_ZST("TAR.ZST", "tar.zst", true),
+    TAR_LZ4("TAR.LZ4", "tar.lz4", true),
     GZIP("GZ", "gz", true),
     BZIP2("BZ2", "bz2", true),
     XZ("XZ", "xz", true),
+    ZSTD("ZST", "zst", true),
+    LZ4("LZ4", "lz4", true),
     RAR("RAR", "rar", false);
 
     val isTar: Boolean
-        get() = this == TAR || this == TAR_GZ || this == TAR_BZ2 || this == TAR_XZ
+        get() = this == TAR || this == TAR_GZ || this == TAR_BZ2 || this == TAR_XZ ||
+            this == TAR_ZST || this == TAR_LZ4
 
     /** Single-file compressors (no container, no entry names). */
     val isSingleStream: Boolean
-        get() = this == GZIP || this == BZIP2 || this == XZ
+        get() = this == GZIP || this == BZIP2 || this == XZ || this == ZSTD || this == LZ4
 
     val creatable: Boolean
         get() = canCreate
@@ -54,23 +55,28 @@ enum class ArchiveFormat(
                 n.endsWith(".tar.gz") || n.endsWith(".tgz") -> TAR_GZ
                 n.endsWith(".tar.bz2") || n.endsWith(".tbz2") || n.endsWith(".tbz") -> TAR_BZ2
                 n.endsWith(".tar.xz") || n.endsWith(".txz") -> TAR_XZ
+                n.endsWith(".tar.zst") || n.endsWith(".tzst") -> TAR_ZST
+                n.endsWith(".tar.lz4") -> TAR_LZ4
                 n.endsWith(".tar") -> TAR
                 n.endsWith(".zip") || n.endsWith(".jar") || n.endsWith(".apk") ||
                     n.endsWith(".xapk") || n.endsWith(".apks") || n.endsWith(".apkm") ||
-                    n.endsWith(".epub") || n.endsWith(".cbz") || n.endsWith(".xpi") -> ZIP
+                    n.endsWith(".ipa") || n.endsWith(".epub") || n.endsWith(".cbz") ||
+                    n.endsWith(".xpi") -> ZIP
                 n.endsWith(".7z") -> SEVEN_ZIP
-                n.endsWith(".rar") || n.endsWith(".r00") -> RAR
+                n.endsWith(".rar") || n.endsWith(".r00") || n.endsWith(".cbr") -> RAR
                 n.endsWith(".gz") -> GZIP
                 n.endsWith(".bz2") -> BZIP2
                 n.endsWith(".xz") -> XZ
+                n.endsWith(".zst") -> ZSTD
+                n.endsWith(".lz4") -> LZ4
                 else -> null
             }
         }
 
         private val KNOWN_EXTENSIONS = listOf(
-            ".tar.gz", ".tar.bz2", ".tar.xz",
-            ".tgz", ".tbz2", ".tbz", ".txz",
-            ".zip", ".7z", ".tar", ".rar", ".gz", ".bz2", ".xz"
+            ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4",
+            ".tgz", ".tbz2", ".tbz", ".txz", ".tzst",
+            ".zip", ".7z", ".tar", ".rar", ".cbr", ".gz", ".bz2", ".xz", ".zst", ".lz4"
         )
 
         /** Strips known archive extensions (including compound ones like `.tar.gz`). */
@@ -107,6 +113,10 @@ enum class ArchiveFormat(
                     buf[2] == 0x7A.toByte() && buf[3] == 0x58.toByte() -> XZ
                 n >= 3 && buf[0] == 0x42.toByte() && buf[1] == 0x5A.toByte() &&
                     buf[2] == 0x68.toByte() -> BZIP2
+                n >= 4 && buf[0] == 0x28.toByte() && buf[1] == 0xB5.toByte() &&
+                    buf[2] == 0x2F.toByte() && buf[3] == 0xFD.toByte() -> ZSTD
+                n >= 4 && buf[0] == 0x04.toByte() && buf[1] == 0x22.toByte() &&
+                    buf[2] == 0x4D.toByte() && buf[3] == 0x18.toByte() -> LZ4
                 else -> null
             }
         }.getOrNull()

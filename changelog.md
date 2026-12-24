@@ -1,5 +1,36 @@
 # Changelog — OpenZ
 
+## 2.3.0 — 2026-12-24
+
+Rilis **OpenZ 2.3.0** memigrasikan seluruh perubahan dan fitur terbaru dari `OpenZ-Unstable` ke `OpenZ` Stable sambil mempertahankan identitas (`org.openz`), ikon asli, dan kompatibilitas pengaturan versi stabil.
+
+### Engine Arsip Native Rust
+- Memigrasikan mesin arsip ke **native Rust via JNI** (`openz_engine` — `libopenz_engine.so`) untuk 4 arsitektur Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), menggantikan `zip4j`, `commons-compress`, `junrar`, dan `libarchive` di APK.
+- Menghubungkan `unrar` dengan `libc++` statis (`CXXSTDLIB=c++_static`) serta pengecekan otomatis `readelf` di GitHub Actions agar tidak ada dependensi runtime `libc++`/`libstdc++` maupun simbol `_Z*` yang hilang.
+
+### Dukungan Format Arsip Baru
+- **ZSTD** (`.zst`, `.tar.zst`, `.tzst`) — buat & ekstrak.
+- **LZ4** (`.lz4`, `.tar.lz4`) — buat & ekstrak.
+- **ZIP Deflate64** — dukungan dekompresi Deflate64.
+- **7Z AES-256** — dukungan enkripsi kata sandi saat membuat arsip 7Z.
+- **RAR4 & RAR5** — dukungan buka & ekstrak (termasuk RAR ber-kata sandi) via `unrar`.
+- Menambahkan MIME type `application/zstd`, `application/x-zstd`, dan `application/x-lz4` pada intent filter di `AndroidManifest.xml`.
+
+### Perbaikan "Open with OpenZ" & Import URI
+- Memperbaiki race condition saat cold-start pada intent `ACTION_VIEW` / `ACTION_SEND`.
+- Melewati layar onboarding otomatis ketika dibuka lewat intent eksternal.
+- Meningkatkan import `content://` URI dengan deteksi nama, ekstensi dari MIME type, dan fallback magic-byte.
+- Menambahkan guard `Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` agar intent lama tidak diproses ulang saat dibuka dari Recents.
+
+### Auto-Refresh Folder
+- Menambahkan pemantauan perubahan isi folder secara otomatis dengan `FileObserver`.
+- Menyegarkan ulang isi folder saat aplikasi kembali aktif (`onResume` / `onPause`).
+
+### Kompatibilitas & Stabilitas SAF / Cache
+- Mempertahankan `vm.openWithEntry(entry)` di `OpenZApp.kt` untuk file di folder SAF.
+- Mempertahankan key SharedPreferences `auto_clean_cache` dan terjemahan `AppStrings.kt` versi stabil.
+- Mempertahankan nama aplikasi `OpenZ`, package `org.openz`, dan ikon asli `#141414` / `#FF8F00`.
+
 ## 2.0.0 — 2026-12-20
 
 Rilis **OpenZ 2.0.0** membawa peningkatan performa UI, perbaikan penuh untuk operasi file di folder SAF (tanpa perlu Shizuku), dan fitur pembersihan cache otomatis.

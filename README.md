@@ -4,8 +4,9 @@ Arsip manager untuk Android dengan tampilan dan alur kerja bergaya ZArchiver,
 ditulis ulang dari nol sebagai perangkat lunak bebas (GPL-3.0).
 
 - Bahasa: Kotlin + Jetpack Compose (Material 3, tema gelap/AMOLED)
-- Mesin arsip: zip4j (ZIP/AES), Apache Commons Compress (TAR, 7Z, GZ/BZ2/XZ),
-  junrar (RAR4), libarchive (RAR5, baca saja)
+- Mesin arsip: native Rust via JNI (`openz_engine`: `zip` + Deflate64/AES,
+  `sevenz-rust2` + AES-256, `tar`, `flate2`, `bzip2`, `lzma-rust2`, `zstd`,
+  `lz4_flex`, `unrar` dengan `libc++` statis)
 - `minSdk 26`, `targetSdk 35`
 - Build **hanya** lewat GitHub Actions — tidak perlu Android SDK di mesin lokal
 
@@ -67,16 +68,17 @@ Browser berkas:
 - "Open with OpenZ" untuk arsip maupun berkas lain dari file manager / notifikasi unduhan
 - "Open file…" (`ACTION_OPEN_DOCUMENT`) dan "Save a copy…" (`ACTION_CREATE_DOCUMENT`)
   untuk berkas dari aplikasi lain yang hanya memberi `content://`
+- Auto-refresh isi folder saat terjadi perubahan berkas (`FileObserver`) dan saat aplikasi kembali aktif (`onResume`)
 
 Arsip:
 
-- Buat: ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ
-- Ekstrak: ZIP, TAR (+gz/bz2/xz), 7Z, RAR4, RAR5, GZ, BZ2, XZ
+- Buat: ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST, TAR.LZ4, GZ, BZ2, XZ, ZST, LZ4
+- Ekstrak: ZIP (termasuk Deflate64), TAR (+gz/bz2/xz/zst/lz4), 7Z, RAR4, RAR5, GZ, BZ2, XZ, ZST, LZ4
 - Ekstrak ke folder saat ini atau folder tujuan pilihan
 - Jelajah isi arsip, buka satu berkas (ekstrak ke cache lalu `ACTION_VIEW`)
 - Preview gambar di dalam arsip, video dibuka di pemutar bawaan
-- Kata sandi: ZIP (ZipCrypto/AES), 7Z, RAR4
-- AES-256 ZIP encryption (`Pro`), level kompresi 0–9, UTF-8 nama berkas
+- Kata sandi: ZIP (ZipCrypto/AES), 7Z (AES-256 saat buat & ekstrak), RAR4/RAR5 (ekstrak via `unrar`)
+- AES-256 ZIP/7Z encryption (`Pro`), level kompresi 0–9, UTF-8 nama berkas
 - Proteksi zip-slip: setiap entry divalidasi sebelum menyentuh filesystem
 - Progres + tombol batal untuk setiap operasi (`viewModelScope` + `AtomicBoolean`)
 
@@ -144,10 +146,6 @@ Cara pakai di OpenZ:
 Tidak ada klaim paritas 100%. Yang belum ada di build ini:
 
 - Membuat arsip **RAR** (RAR memang read-only, dan membuatnya butuh binary RAR resmi)
-- Enkripsi saat **membuat 7Z** — arsip 7Z dibuat tanpa kata sandi; 7Z ber-kata-sandi
-  tetap bisa dibuka dan diekstrak
-- **RAR5 terenkripsi**: libarchive tidak bisa mendekripsi, jadi arsip seperti itu
-  harus diekstrak dengan aplikasi lain
 - Split/multi-volume archive saat membuat ZIP
 - Root access (superuser) penuh — Shizuku memberi akses level shell, bukan root
 - Edit video di dalam arsip; video diekstrak dulu lalu dibuka pemutar eksternal

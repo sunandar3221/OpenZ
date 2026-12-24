@@ -25,8 +25,8 @@ android {
         applicationId = "org.openz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "2.0.0"
+        versionCode = 31
+        versionName = "2.3.0"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -84,6 +84,15 @@ android {
     lint {
         abortOnError = false
     }
+
+    testOptions {
+        unitTests.all {
+            val hostLibDir = rootProject.file("rust/openz_engine/target/release")
+            if (hostLibDir.exists()) {
+                it.systemProperty("java.library.path", hostLibDir.absolutePath)
+            }
+        }
+    }
 }
 
 dependencies {
@@ -98,18 +107,13 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
-    implementation("org.apache.commons:commons-compress:1.27.1")
-    implementation("commons-io:commons-io:2.16.1")
-    implementation("org.tukaani:xz:1.10")
-    implementation("net.lingala.zip4j:zip4j:2.11.5")
-    implementation("com.github.junrar:junrar:7.5.5")
-    // RAR5 is not readable by junrar; libarchive (via JNI) covers it in native code.
-    implementation("me.zhanghai.android.libarchive:library:1.1.4")
-
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // Cross-validation only for existing SevenZipCreateTest
+    testImplementation("org.apache.commons:commons-compress:1.27.1")
+    testImplementation("org.tukaani:xz:1.10")
 }

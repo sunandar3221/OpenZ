@@ -134,10 +134,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -420,8 +420,8 @@ private fun OpenZAppContent(
             onLanguage = vm::setLanguage,
             onAddPassword = vm::addSavedPassword,
             onClearPasswords = vm::clearSavedPasswords,
-            onAutoCleanCache = vm::setAutoCleanCache,
             onClearCache = vm::clearCache,
+            onAutoCleanCache = vm::setAutoCleanCache,
             onRequestShizuku = vm::requestShizuku,
             onTestShizuku = vm::testShizuku
         )
@@ -446,7 +446,10 @@ private fun OpenZAppContent(
     }
 
     val hasParent = state.inArchive || File(state.dir).parentFile != null
-    val selectedBytes = remember(state.selection) { state.selection.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) } }
+    val selectedBytes = remember(state.selected, state.entries) {
+        if (state.selected.isEmpty()) 0L
+        else state.entries.sumOf { if (!it.isDirectory && it.name in state.selected) it.size.coerceAtLeast(0L) else 0L }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -727,8 +730,7 @@ private fun OpenZAppContent(
             Column(modifier = Modifier.fillMaxSize()) {
                 val showStorageStrip by remember(inMultiSelect, searching, state.inArchive, userRefreshing) {
                     derivedStateOf {
-                        !inMultiSelect && !searching && !state.inArchive &&
-                            (pullState.distanceFraction > 0.15f || userRefreshing)
+                        !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.15f || userRefreshing)
                     }
                 }
                 AnimatedVisibility(visible = showStorageStrip) {
@@ -2639,9 +2641,7 @@ private fun EntryRow(
     val metaText = remember(entry.isDirectory, entry.childCount, entry.size, entry.packedSize, inArchive, s) {
         leftMeta(entry, inArchive, s)
     }
-    val dateText = remember(entry.modified) {
-        FileOps.shortDate(entry.modified)
-    }
+    val dateText = remember(entry.modified) { FileOps.shortDate(entry.modified) }
     Row(
         modifier = Modifier
             .fillMaxWidth()

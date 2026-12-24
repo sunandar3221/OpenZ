@@ -64,6 +64,9 @@
                 <data android:mimeType="application/x-gzip" />
                 <data android:mimeType="application/x-bzip2" />
                 <data android:mimeType="application/x-xz" />
+                <data android:mimeType="application/zstd" />
+                <data android:mimeType="application/x-zstd" />
+                <data android:mimeType="application/x-lz4" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
 

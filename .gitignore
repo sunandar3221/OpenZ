@@ -11,3 +11,5 @@ captures/
 *.keystore
 keystore.properties
 release/
+rust/openz_engine/target/
+app/src/main/jniLibs/

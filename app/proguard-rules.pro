@@ -16,22 +16,14 @@
 -keep class org.openz.plugin.** { *; }
 -keep class org.openz.core.plugin.** { *; }
 
-# Archive engines
--keep class net.lingala.zip4j.** { *; }
--keep class org.apache.commons.compress.** { *; }
--keep class org.tukaani.xz.** { *; }
--keep class com.github.junrar.** { *; }
--keep class me.zhanghai.android.libarchive.** { *; }
--dontwarn org.slf4j.**
--dontwarn javax.annotation.**
--dontwarn org.apache.commons.compress.**
-# Optional Commons Compress backends that are not bundled.
--dontwarn org.tukaani.xz.**
--dontwarn com.github.luben.zstd.**
--dontwarn org.brotli.**
--dontwarn com.aayushatharva.brotli4j.**
--dontwarn org.osgi.**
--dontwarn org.apache.hadoop.**
+# Rust JNI archive engine & callbacks/exceptions called from native code
+-keep class org.openz.core.archive.RustArchiveEngine { *; }
+-keep interface org.openz.core.archive.NativeProgressCallback { *; }
+-keep class * implements org.openz.core.archive.NativeProgressCallback { *; }
+-keep class org.openz.core.archive.PasswordRequiredException { *; }
+-keep class org.openz.core.archive.WrongPasswordException { *; }
+-keep class org.openz.core.archive.UnsupportedEncryptionException { *; }
+-keep class org.openz.core.archive.UnsupportedFormatException { *; }
 
 # Shizuku / Sui
 -keep class rikka.shizuku.** { *; }

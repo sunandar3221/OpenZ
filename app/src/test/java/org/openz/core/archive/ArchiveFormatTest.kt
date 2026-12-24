@@ -13,17 +13,24 @@ class ArchiveFormatTest {
         assertEquals(ArchiveFormat.TAR_BZ2, ArchiveFormat.detect("a.tar.bz2"))
         assertEquals(ArchiveFormat.TAR_BZ2, ArchiveFormat.detect("a.tbz2"))
         assertEquals(ArchiveFormat.TAR_XZ, ArchiveFormat.detect("a.txz"))
+        assertEquals(ArchiveFormat.TAR_ZST, ArchiveFormat.detect("a.tar.zst"))
+        assertEquals(ArchiveFormat.TAR_ZST, ArchiveFormat.detect("a.tzst"))
+        assertEquals(ArchiveFormat.TAR_LZ4, ArchiveFormat.detect("a.tar.lz4"))
         assertEquals(ArchiveFormat.TAR, ArchiveFormat.detect("a.tar"))
         assertEquals(ArchiveFormat.GZIP, ArchiveFormat.detect("a.gz"))
+        assertEquals(ArchiveFormat.ZSTD, ArchiveFormat.detect("a.zst"))
+        assertEquals(ArchiveFormat.LZ4, ArchiveFormat.detect("a.lz4"))
     }
 
     @Test
     fun detectsZipFamily() {
         assertEquals(ArchiveFormat.ZIP, ArchiveFormat.detect("app.apk"))
+        assertEquals(ArchiveFormat.ZIP, ArchiveFormat.detect("app.ipa"))
         assertEquals(ArchiveFormat.ZIP, ArchiveFormat.detect("book.epub"))
         assertEquals(ArchiveFormat.ZIP, ArchiveFormat.detect("Files.ZIP"))
         assertEquals(ArchiveFormat.SEVEN_ZIP, ArchiveFormat.detect("x.7z"))
         assertEquals(ArchiveFormat.RAR, ArchiveFormat.detect("x.rar"))
+        assertEquals(ArchiveFormat.RAR, ArchiveFormat.detect("comic.cbr"))
     }
 
     @Test

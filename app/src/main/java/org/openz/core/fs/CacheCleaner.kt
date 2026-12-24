@@ -16,27 +16,6 @@ object CacheCleaner {
         pruneDirectory(File(root, "image_cache"), MAX_IMAGE_CACHE_BYTES)
     }
 
-    fun pruneOpenedAndTemp(context: Context, keepPaths: Set<String> = emptySet()) {
-        val root = context.cacheDir ?: return
-        val now = System.currentTimeMillis()
-        for (name in EPHEMERAL_DIRS) {
-            val dir = File(root, name)
-            if (!dir.exists()) continue
-            val isImport = name == "import"
-            dir.walkBottomUp().forEach { f ->
-                if (f == dir) return@forEach
-                if (f.isFile) {
-                    if (f.absolutePath in keepPaths) return@forEach
-                    if (isImport && now - f.lastModified() < 60_000L) return@forEach
-                    f.delete()
-                } else if (f.isDirectory && f.list()?.isEmpty() == true) {
-                    f.delete()
-                }
-            }
-        }
-        pruneDirectory(File(root, "image_cache"), MAX_IMAGE_CACHE_BYTES)
-    }
-
     fun pruneEphemeral(cacheRoot: File) {
         val now = System.currentTimeMillis()
         for (name in EPHEMERAL_DIRS) {
@@ -50,6 +29,30 @@ object CacheCleaner {
                 dir.deleteRecursively()
             }
         }
+    }
+
+    fun pruneOpenedAndTemp(context: Context, keepPaths: Set<String> = emptySet()) {
+        val root = context.cacheDir ?: return
+        val now = System.currentTimeMillis()
+        for (name in EPHEMERAL_DIRS) {
+            val dir = File(root, name)
+            if (!dir.exists()) continue
+            val files = dir.walkBottomUp().toList()
+            for (f in files) {
+                if (f.isFile) {
+                    if (name == "import" && now - f.lastModified() <= 60_000L) continue
+                    if (f.absolutePath !in keepPaths) {
+                        f.delete()
+                    }
+                } else if (f != dir && f.list().isNullOrEmpty()) {
+                    f.delete()
+                }
+            }
+            if (dir.list().isNullOrEmpty()) {
+                dir.delete()
+            }
+        }
+        pruneDirectory(File(root, "image_cache"), MAX_IMAGE_CACHE_BYTES)
     }
 
     fun pruneDirectory(dir: File, maxBytes: Long) {

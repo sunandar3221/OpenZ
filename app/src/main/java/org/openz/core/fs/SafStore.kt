@@ -74,27 +74,6 @@ object SafStore {
         Document.COLUMN_DISPLAY_NAME
     )
 
-    private val COUNT_PROJECTION = arrayOf(
-        Document.COLUMN_DISPLAY_NAME
-    )
-
-    fun countChildren(context: Context, dirUri: Uri, showHidden: Boolean): Int {
-        return runCatching {
-            val childrenUri = childDocumentsUri(context, dirUri)
-            context.contentResolver.query(childrenUri, COUNT_PROJECTION, null, null, null)?.use { c ->
-                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
-                var count = 0
-                while (c.moveToNext()) {
-                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
-                    if (name.isNullOrEmpty()) continue
-                    if (name.startsWith(".") && !showHidden) continue
-                    count++
-                }
-                count
-            } ?: -1
-        }.getOrDefault(-1)
-    }
-
     private fun childDocumentsUri(context: Context, dirUri: Uri): Uri {
         val parentDocId = if (DocumentsContract.isDocumentUri(context, dirUri)) {
             DocumentsContract.getDocumentId(dirUri)
@@ -164,6 +143,21 @@ object SafStore {
         }
         return FileOps.order(entries, sortBy, ascending)
     }
+
+    fun countChildren(context: Context, dirUri: Uri, showHidden: Boolean): Int = runCatching {
+        val childrenUri = childDocumentsUri(context, dirUri)
+        val projection = arrayOf(Document.COLUMN_DISPLAY_NAME)
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+            if (showHidden) return@use c.count
+            val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+            var count = 0
+            while (c.moveToNext()) {
+                val n = if (nameIdx >= 0) c.getString(nameIdx) else null
+                if (!n.isNullOrEmpty() && !n.startsWith(".")) count++
+            }
+            count
+        } ?: -1
+    }.getOrDefault(-1)
 
     private fun mimeForName(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -452,7 +446,8 @@ object SafStore {
         return runCatching {
             val input = context.contentResolver.openInputStream(docUri) ?: return null
             val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
-            var copied = 0L
+            var total = 0L
+            var lastReported = 0L
             input.use { src ->
                 target.outputStream().use { dst ->
                     while (true) {
@@ -460,17 +455,19 @@ object SafStore {
                             target.delete()
                             return null
                         }
-                        val read = src.read(buffer)
-                        if (read < 0) break
-                        dst.write(buffer, 0, read)
-                        copied += read
-                        onBytes?.invoke(copied)
+                        val n = src.read(buffer)
+                        if (n <= 0) break
+                        dst.write(buffer, 0, n)
+                        total += n
+                        if (onBytes != null && total - lastReported >= 256 * 1024L) {
+                            lastReported = total
+                            onBytes(total)
+                        }
                     }
+                    onBytes?.invoke(total)
                 }
             }
             target.takeIf { it.exists() }
-        }.onFailure {
-            target.delete()
-        }.getOrNull()
+        }.onFailure { target.delete() }.getOrNull()
     }
 }

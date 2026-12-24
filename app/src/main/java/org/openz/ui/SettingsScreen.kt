@@ -63,8 +63,8 @@ fun SettingsScreen(
     onLanguage: (String) -> Unit,
     onAddPassword: (String) -> Unit,
     onClearPasswords: () -> Unit,
-    onAutoCleanCache: (Boolean) -> Unit,
     onClearCache: () -> Unit,
+    onAutoCleanCache: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
     onTestShizuku: () -> Unit
 ) {
@@ -257,15 +257,18 @@ fun SettingsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var cacheBytes by remember { mutableStateOf(org.openz.core.fs.CacheCleaner.cacheSizeBytes(ctx)) }
             SettingSwitch(
                 title = s.autoCleanCacheTitle,
                 subtitle = s.autoCleanCacheSub,
                 checked = settings.autoCleanCache,
-                onChecked = onAutoCleanCache
+                onChecked = { enabled ->
+                    onAutoCleanCache(enabled)
+                    if (enabled) cacheBytes = org.openz.core.fs.CacheCleaner.cacheSizeBytes(ctx)
+                }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            var cacheBytes by remember { mutableStateOf(org.openz.core.fs.CacheCleaner.cacheSizeBytes(ctx)) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -287,10 +290,10 @@ fun SettingsScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("OpenZ 2.0.0", fontSize = 15.sp)
+                Text("OpenZ 2.3.0", fontSize = 15.sp)
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    "Open source archiver. ZIP, TAR, GZ, BZ2, XZ creation · ZIP, TAR, 7Z, RAR, GZ, BZ2, XZ extraction · AES-256 ZIP encryption.",
+                    "Open source archiver. ZIP, 7Z, TAR, GZ, BZ2, XZ, ZST, LZ4 creation & extraction · RAR extraction · AES-256 ZIP/7Z encryption.",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
