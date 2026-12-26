@@ -25,8 +25,8 @@ android {
         applicationId = "org.openz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "2.3.0"
+        versionCode = 32
+        versionName = "2.3.1"
         vectorDrawables.useSupportLibrary = true
     }
 

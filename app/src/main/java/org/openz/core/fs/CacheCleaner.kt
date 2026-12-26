@@ -10,21 +10,28 @@ object CacheCleaner {
     )
     private const val MAX_IMAGE_CACHE_BYTES = 16L * 1024 * 1024
 
-    fun pruneOnStartup(context: Context) {
+    fun pruneOnStartup(context: Context, keepPaths: Set<String> = emptySet()) {
         val root = context.cacheDir ?: return
-        pruneEphemeral(root)
+        pruneEphemeral(root, keepPaths)
         pruneDirectory(File(root, "image_cache"), MAX_IMAGE_CACHE_BYTES)
     }
 
-    fun pruneEphemeral(cacheRoot: File) {
+    fun pruneEphemeral(cacheRoot: File, keepPaths: Set<String> = emptySet()) {
         val now = System.currentTimeMillis()
         for (name in EPHEMERAL_DIRS) {
             val dir = File(cacheRoot, name)
             if (!dir.exists()) continue
-            if (name == "import") {
-                dir.listFiles()?.forEach { f ->
-                    if (now - f.lastModified() > 60_000L) f.deleteRecursively()
+            if (name == "import" || keepPaths.isNotEmpty()) {
+                val files = dir.walkBottomUp().toList()
+                for (f in files) {
+                    if (f.isFile) {
+                        if (name == "import" && now - f.lastModified() <= 60_000L) continue
+                        if (f.absolutePath !in keepPaths) f.delete()
+                    } else if (f != dir && f.list().isNullOrEmpty()) {
+                        f.delete()
+                    }
                 }
+                if (dir.list().isNullOrEmpty()) dir.delete()
             } else {
                 dir.deleteRecursively()
             }

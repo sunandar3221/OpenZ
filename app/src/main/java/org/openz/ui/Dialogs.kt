@@ -223,9 +223,10 @@ fun CompressDialog(
     defaultLevel: Int,
     defaultDestDir: String,
     availableEntries: List<FsEntry>,
-    initialSources: List<File>,
+    initialSelectedPaths: Set<String>,
+    isSafDest: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (String, ArchiveFormat, String?, Int, Boolean, List<File>, File) -> Unit
+    onConfirm: (String, ArchiveFormat, String?, Int, Boolean, List<String>, String) -> Unit
 ) {
     val s = LocalStrings.current
     var name by remember { mutableStateOf(ArchiveFormat.suggestedName(ArchiveFormat.ZIP, defaultName)) }
@@ -239,7 +240,7 @@ fun CompressDialog(
     var showDestField by remember { mutableStateOf(false) }
     var showFilePicker by remember { mutableStateOf(false) }
     val selectedPaths = remember {
-        mutableStateOf(initialSources.map { it.absolutePath }.toSet())
+        mutableStateOf(initialSelectedPaths)
     }
 
     var formatMenu by remember { mutableStateOf(false) }
@@ -380,20 +381,22 @@ fun CompressDialog(
                             )
                             HorizontalDivider(thickness = 2.dp, color = activeUnderline)
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(width = 44.dp, height = 36.dp)
-                                .background(Color(0xFF5C5C66), RoundedCornerShape(6.dp))
-                                .clickable { showDestField = !showDestField },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("...", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        if (!isSafDest) {
+                            Spacer(Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 44.dp, height = 36.dp)
+                                    .background(Color(0xFF5C5C66), RoundedCornerShape(6.dp))
+                                    .clickable { showDestField = !showDestField },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("...", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
 
-                if (showDestField) {
+                if (!isSafDest && showDestField) {
                     Column {
                         Text(s.destinationPath, fontSize = 12.5.sp, color = labelColor)
                         Spacer(Modifier.height(4.dp))
@@ -615,7 +618,8 @@ fun CompressDialog(
                     Spacer(Modifier.width(12.dp))
                     TextButton(
                         onClick = {
-                            val sources = selectedPaths.value.map { File(it) }
+                            val sources = selectedPaths.value.toList()
+                            val chosenDest = if (isSafDest) defaultDestDir else destDir.trim().ifEmpty { defaultDestDir }
                             onConfirm(
                                 name,
                                 format,
@@ -623,7 +627,7 @@ fun CompressDialog(
                                 level,
                                 deleteSource,
                                 sources,
-                                File(destDir.trim().ifEmpty { defaultDestDir })
+                                chosenDest
                             )
                         },
                         enabled = name.isNotBlank() && selectedPaths.value.isNotEmpty()
@@ -650,7 +654,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
         containerColor = Color(0xFF1E1E24),
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text("OpenZ 1.5.1", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+            Text("OpenZ 2.3.1", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = textColor)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -937,26 +941,94 @@ fun PasswordDialog(
 
 @Composable
 fun FileConflictDialog(
-    fileName: String,
-    onOverwrite: () -> Unit,
-    onKeepBoth: () -> Unit,
-    onDismiss: () -> Unit
+    prompt: ConflictPromptState,
+    onResolve: (org.openz.core.fs.FileConflictAction, Boolean) -> Unit
 ) {
     val s = LocalStrings.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF1E1E24),
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(s.fileExistsTitle, color = Color(0xFFF0F0F4)) },
-        text = { Text(s.fileExistsMessage(fileName), color = Color(0xFF9A9AA6), fontSize = 13.5.sp) },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onDismiss) { Text(s.cancel, color = Color(0xFF9A9AA6)) }
-                TextButton(onClick = onKeepBoth) { Text(s.keepBoth, color = Color(0xFFB5B0EB)) }
-                TextButton(onClick = onOverwrite) { Text(s.overwrite, color = Color(0xFFFF8A80)) }
+    var applyToAll by remember(prompt) { mutableStateOf(false) }
+    val textColor = Color(0xFFF0F0F4)
+    val labelColor = Color(0xFF9A9AA6)
+    val accentLight = Color(0xFFB5B0EB)
+    Dialog(onDismissRequest = { onResolve(org.openz.core.fs.FileConflictAction.CANCEL, false) }) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF1E1E24),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (prompt.isDirectory) s.folderExistsTitle else s.fileExistsTitle,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor
+                )
+                Text(
+                    text = s.fileExistsMessage(prompt.name),
+                    color = labelColor,
+                    fontSize = 13.5.sp
+                )
+                if (prompt.allowApplyAll) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { applyToAll = !applyToAll }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .border(2.dp, if (applyToAll) accentLight else Color(0xFFC8C8D4), RoundedCornerShape(2.dp))
+                                .background(if (applyToAll) accentLight else Color.Transparent, RoundedCornerShape(2.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (applyToAll) {
+                                Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1E1E24), modifier = Modifier.size(13.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(s.applyToAll, fontSize = 13.5.sp, color = textColor)
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                TextButton(
+                    onClick = { onResolve(org.openz.core.fs.FileConflictAction.OVERWRITE, applyToAll) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (prompt.isDirectory) s.merge else s.overwrite,
+                        color = Color(0xFFFF8A80),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (prompt.allowSkip) {
+                    TextButton(
+                        onClick = { onResolve(org.openz.core.fs.FileConflictAction.SKIP, applyToAll) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(s.skip, color = textColor, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                TextButton(
+                    onClick = { onResolve(org.openz.core.fs.FileConflictAction.KEEP_BOTH, applyToAll) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(s.keepBoth, color = accentLight, modifier = Modifier.fillMaxWidth())
+                }
+                TextButton(
+                    onClick = { onResolve(org.openz.core.fs.FileConflictAction.CANCEL, false) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(s.cancel, color = labelColor, modifier = Modifier.fillMaxWidth())
+                }
             }
         }
-    )
+    }
 }
 
 @Composable

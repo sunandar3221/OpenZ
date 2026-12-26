@@ -5,6 +5,7 @@ use std::io;
 pub enum EngineError {
     PasswordRequired,
     WrongPassword,
+    #[allow(dead_code)]
     UnsupportedEncryption(String),
     UnsupportedFormat(String),
     UnsafePath(String),
@@ -60,4 +61,10 @@ pub fn is_corrupt_or_decompress_text(text: &str) -> bool {
         || lower.contains("bad")
         || lower.contains("eof")
         || lower.contains("decrypt")
+        || lower.contains("buffer")
+        || lower.contains("authentication")
+        || lower.contains("hmac")
+        || lower.contains("failed to fill")
+        || lower.contains("data error")
+        || lower.contains("padding")
 }

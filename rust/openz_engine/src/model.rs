@@ -108,13 +108,32 @@ impl ArchiveFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictAction {
+    Overwrite = 0,
+    Skip = 1,
+    KeepBoth = 2,
+    Cancel = 3,
+}
+
+pub enum TargetResolution {
+    Write(PathBuf),
+    Skip,
+    Cancel,
+}
+
 pub trait ProgressReporter {
     fn on_progress(&mut self, detail: &str, current: i32, total: i32);
     fn is_cancelled(&mut self) -> bool;
+    fn on_conflict(&mut self, _name: &str, _is_dir: bool) -> ConflictAction {
+        ConflictAction::Overwrite
+    }
 }
 
+#[cfg(test)]
 pub struct NoopProgress;
 
+#[cfg(test)]
 impl ProgressReporter for NoopProgress {
     fn on_progress(&mut self, _detail: &str, _current: i32, _total: i32) {}
     fn is_cancelled(&mut self) -> bool {
@@ -122,10 +141,18 @@ impl ProgressReporter for NoopProgress {
     }
 }
 
-/// Normalizes `\` -> `/`, trims leading `/`, rejects `..` traversal segments (zip-slip).
+/// Normalizes `\` -> `/`, trims leading `/`, rejects NUL bytes, Windows drive prefixes, and `..` traversal segments (zip-slip).
 pub fn safe_resolve(root: &Path, entry_name: &str) -> EngineResult<PathBuf> {
+    if entry_name.contains('\0') {
+        return Err(EngineError::UnsafePath("Unsafe path".to_string()));
+    }
     let cleaned = entry_name.replace('\\', "/");
-    let trimmed = cleaned.trim_start_matches('/');
+    let mut trimmed = cleaned.trim_start_matches('/');
+    // Strip Windows drive prefix like "C:/" or reject "C:"
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        trimmed = trimmed[2..].trim_start_matches('/');
+    }
     let mut target = root.to_path_buf();
     for part in trimmed.split('/') {
         if part.is_empty() || part == "." {
@@ -143,7 +170,77 @@ pub fn safe_resolve(root: &Path, entry_name: &str) -> EngineResult<PathBuf> {
 }
 
 pub fn normalize_entry_name(name: &str) -> String {
-    name.replace('\\', "/").trim_start_matches('/').to_string()
+    let cleaned = name.replace('\\', "/");
+    cleaned
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+const COMPOUND_EXTS: &[&str] = &[
+    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4",
+];
+
+fn split_name_ext(name: &str) -> (&str, &str) {
+    let lower = name.to_ascii_lowercase();
+    for ext in COMPOUND_EXTS {
+        if lower.ends_with(ext) && name.len() > ext.len() {
+            let cut = name.len() - ext.len();
+            if name.is_char_boundary(cut) {
+                return (&name[..cut], &name[cut..]);
+            }
+        }
+    }
+    if let Some(dot) = name.rfind('.') {
+        if dot > 0 {
+            return (&name[..dot], &name[dot..]);
+        }
+    }
+    (name, "")
+}
+
+pub fn unique_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let (base, ext) = split_name_ext(file_name);
+    let mut i = 1u64;
+    loop {
+        let candidate = parent.join(format!("{base} ({i}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        i += 1;
+    }
+}
+
+pub fn resolve_extract_target(
+    target: PathBuf,
+    display_name: &str,
+    progress: &mut dyn ProgressReporter,
+) -> TargetResolution {
+    if !target.exists() {
+        return TargetResolution::Write(target);
+    }
+    match progress.on_conflict(display_name, false) {
+        ConflictAction::Overwrite => {
+            if target.is_dir() {
+                let _ = fs::remove_dir_all(&target);
+            } else if target.exists() {
+                let _ = fs::remove_file(&target);
+            }
+            TargetResolution::Write(target)
+        }
+        ConflictAction::Skip => TargetResolution::Skip,
+        ConflictAction::KeepBoth => TargetResolution::Write(unique_path(&target)),
+        ConflictAction::Cancel => TargetResolution::Cancel,
+    }
 }
 
 pub fn display_name(full_name: &str) -> String {
@@ -161,23 +258,23 @@ pub fn match_selected(
     inner_base: &str,
     selected: &[(String, bool)],
 ) -> Option<String> {
-    let norm_base = inner_base.replace('\\', "/");
-    let norm_base = norm_base.trim_matches('/');
+    let norm_base = normalize_entry_name(inner_base);
     let base_prefix = if norm_base.is_empty() {
         String::new()
     } else {
         format!("{norm_base}/")
     };
 
-    let cleaned = raw_name.replace('\\', "/");
-    let cleaned = cleaned.trim_matches('/');
+    let cleaned = normalize_entry_name(raw_name);
     if cleaned.is_empty() {
         return None;
     }
 
     let matched = selected.iter().any(|(sel_path, is_dir)| {
-        let norm_sel = sel_path.replace('\\', "/");
-        let norm_sel = norm_sel.trim_matches('/');
+        let norm_sel = normalize_entry_name(sel_path);
+        if norm_sel.is_empty() {
+            return false;
+        }
         if *is_dir {
             cleaned == norm_sel || cleaned.starts_with(&format!("{norm_sel}/"))
         } else {
@@ -191,7 +288,7 @@ pub fn match_selected(
     let rel = if !base_prefix.is_empty() && cleaned.starts_with(&base_prefix) {
         &cleaned[base_prefix.len()..]
     } else {
-        cleaned
+        cleaned.as_str()
     };
     if rel.is_empty() {
         None
@@ -270,9 +367,10 @@ fn collect_one(
 
 pub fn set_mtime(path: &Path, millis: i64) {
     if millis > 0 {
-        let secs = millis / 1000;
-        let nanos = ((millis % 1000) * 1_000_000) as u32;
-        let _ = filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(secs, nanos));
+        let time = UNIX_EPOCH + std::time::Duration::from_millis(millis as u64);
+        if let Ok(f) = fs::File::options().write(true).open(path) {
+            let _ = f.set_modified(time);
+        }
     }
 }
 

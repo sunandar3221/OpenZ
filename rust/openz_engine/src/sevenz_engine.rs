@@ -2,14 +2,20 @@ use crate::error::{
     is_corrupt_or_decompress_text, is_password_error_text, EngineError, EngineResult,
 };
 use crate::model::{
-    collect_files, display_name, match_selected, normalize_entry_name, safe_resolve, set_mtime,
-    ArchiveNode, ProgressReporter, DEFAULT_BUFFER,
+    collect_files, display_name, match_selected, normalize_entry_name, resolve_extract_target,
+    safe_resolve, set_mtime, ArchiveNode, ProgressReporter, TargetResolution, DEFAULT_BUFFER,
 };
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
-use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, NtTime, Password};
+use sevenz_rust2::{
+    Archive, ArchiveEntry, ArchiveReader, ArchiveWriter, BlockDecoder, Error as SevenZError,
+    NtTime, Password,
+};
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+
+const ID_AES256SHA256: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
 
 fn map_7z_error(msg: &str, password: Option<&str>) -> EngineError {
     let has_pw = password.map(|s| !s.is_empty()).unwrap_or(false);
@@ -26,6 +32,55 @@ fn map_7z_error(msg: &str, password: Option<&str>) -> EngineError {
     }
 }
 
+fn map_7z_err(err: &SevenZError, password: Option<&str>, encrypted_context: bool) -> EngineError {
+    let has_pw = password.map(|s| !s.is_empty()).unwrap_or(false);
+    match err {
+        SevenZError::PasswordRequired | SevenZError::MaybeBadPassword(_) => {
+            if has_pw {
+                EngineError::WrongPassword
+            } else {
+                EngineError::PasswordRequired
+            }
+        }
+        SevenZError::ChecksumVerificationFailed
+        | SevenZError::NextHeaderCrcMismatch
+        | SevenZError::BadTerminatedHeader(_)
+        | SevenZError::BadTerminatedStreamsInfo(_)
+        | SevenZError::BadTerminatedPackInfo(_)
+        | SevenZError::BadTerminatedUnpackInfo
+        | SevenZError::BadTerminatedSubStreamsInfo => {
+            if has_pw {
+                EngineError::WrongPassword
+            } else if encrypted_context {
+                EngineError::PasswordRequired
+            } else {
+                EngineError::Other(err.to_string())
+            }
+        }
+        SevenZError::Io(io_err, _) => {
+            let msg = io_err.to_string();
+            if (has_pw || encrypted_context)
+                && (matches!(
+                    io_err.kind(),
+                    io::ErrorKind::InvalidData
+                        | io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::Other
+                ) || is_password_error_text(&msg)
+                    || is_corrupt_or_decompress_text(&msg))
+            {
+                if has_pw {
+                    EngineError::WrongPassword
+                } else {
+                    EngineError::PasswordRequired
+                }
+            } else {
+                EngineError::Other(msg)
+            }
+        }
+        other => map_7z_error(&other.to_string(), password),
+    }
+}
+
 fn nt_to_millis(t: NtTime) -> i64 {
     std::time::SystemTime::from(t)
         .duration_since(std::time::UNIX_EPOCH)
@@ -33,60 +88,64 @@ fn nt_to_millis(t: NtTime) -> i64 {
         .unwrap_or(0)
 }
 
-const ID_AES256SHA256: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
-
-fn entry_is_encrypted(archive: &sevenz_rust2::Archive, entry_index: usize) -> bool {
-    if let Some(Some(block_idx)) = archive.stream_map.file_block_index.get(entry_index) {
-        if let Some(block) = archive.blocks.get(*block_idx) {
-            return block
+fn block_is_encrypted(archive: &Archive, block_index: usize) -> bool {
+    archive
+        .blocks
+        .get(block_index)
+        .map(|block| {
+            block
                 .coders
                 .iter()
-                .any(|c| c.encoder_method_id() == ID_AES256SHA256);
-        }
+                .any(|c| c.encoder_method_id() == ID_AES256SHA256)
+        })
+        .unwrap_or(false)
+}
+
+fn entry_is_encrypted(archive: &Archive, entry_index: usize) -> bool {
+    if let Some(Some(block_idx)) = archive.stream_map.file_block_index.get(entry_index) {
+        return block_is_encrypted(archive, *block_idx);
     }
     false
 }
 
-pub fn is_encrypted(path: &Path) -> bool {
-    let Ok(mut reader) = ArchiveReader::open(path, Password::empty()) else {
-        return true;
-    };
-    let archive = reader.archive();
-    for (idx, _entry) in archive.files.iter().enumerate() {
-        if entry_is_encrypted(archive, idx) {
-            return true;
-        }
-    }
-    // Check if any coder in any block uses AES256SHA256
-    for block in &archive.blocks {
-        if block
-            .coders
-            .iter()
-            .any(|c| c.encoder_method_id() == ID_AES256SHA256)
-        {
-            return true;
-        }
-    }
-    // Probe reading first non-empty file stream if header didn't reveal it
-    let mut encrypted = false;
-    let res = reader.for_each_entries(|entry, r| {
-        if !entry.is_directory() && entry.size() > 0 {
-            let mut one = [0u8; 1];
-            if let Err(e) = r.read(&mut one) {
-                if is_password_error_text(&e.to_string()) {
-                    encrypted = true;
-                }
+enum EntryIoErr {
+    Read(io::Error),
+    Write(io::Error),
+}
+
+fn drain_reader(
+    r: &mut dyn Read,
+    buf: &mut [u8],
+    mut progress: Option<&mut dyn ProgressReporter>,
+) -> io::Result<bool> {
+    loop {
+        if let Some(p) = progress.as_deref_mut() {
+            if p.is_cancelled() {
+                return Ok(false);
             }
-            return Ok(false);
         }
-        Ok(true)
-    });
-    if let Err(e) = res {
-        if is_password_error_text(&e.to_string()) {
-            return true;
+        let n = r.read(buf)?;
+        if n == 0 {
+            return Ok(true);
         }
     }
-    encrypted
+}
+
+pub fn is_encrypted(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut reader = BufReader::new(file);
+    match Archive::read(&mut reader, &Password::empty()) {
+        Err(SevenZError::PasswordRequired | SevenZError::MaybeBadPassword(_)) => true,
+        Err(_) => false,
+        Ok(archive) => archive.blocks.iter().any(|block| {
+            block
+                .coders
+                .iter()
+                .any(|c| c.encoder_method_id() == ID_AES256SHA256)
+        }),
+    }
 }
 
 pub fn list(
@@ -99,7 +158,8 @@ pub fn list(
         Some(p) => Password::from(p),
         None => Password::empty(),
     };
-    let reader = ArchiveReader::open(path, pw).map_err(|e| map_7z_error(&e.to_string(), pw_opt))?;
+    let reader = ArchiveReader::open(path, pw)
+        .map_err(|e| map_7z_err(&e, pw_opt, pw_opt.is_some()))?;
     let archive = reader.archive();
     let mut nodes = Vec::with_capacity(archive.files.len());
     for (idx, entry) in archive.files.iter().enumerate() {
@@ -133,94 +193,218 @@ pub fn extract(
     dest_dir: &Path,
     progress: &mut dyn ProgressReporter,
 ) -> EngineResult<Vec<String>> {
-    fs::create_dir_all(dest_dir)?;
     let pw_opt = password.filter(|s| !s.is_empty());
     let pw = match pw_opt {
         Some(p) => Password::from(p),
         None => Password::empty(),
     };
-    let mut reader =
-        ArchiveReader::open(path, pw).map_err(|e| map_7z_error(&e.to_string(), pw_opt))?;
-    let total_bytes: u64 = reader
-        .archive()
-        .files
-        .iter()
-        .map(|e| e.size())
-        .sum::<u64>()
-        .max(1);
+    let mut file = BufReader::new(File::open(path)?);
+    let archive = Archive::read(&mut file, &pw)
+        .map_err(|e| map_7z_err(&e, pw_opt, pw_opt.is_some()))?;
+
+    let any_encrypted = (0..archive.blocks.len()).any(|bi| block_is_encrypted(&archive, bi));
+    if any_encrypted && pw_opt.is_none() {
+        return Err(EngineError::PasswordRequired);
+    }
+
+    fs::create_dir_all(dest_dir)?;
+    let total_bytes: u64 = archive.files.iter().map(|e| e.size()).sum::<u64>().max(1);
     let mut done_bytes: u64 = 0;
+    let mut last_pct: i32 = -1;
     let mut errors = Vec::new();
     let mut fatal_err: Option<EngineError> = None;
+    let mut cancelled = false;
     let mut buf = vec![0u8; DEFAULT_BUFFER];
 
-    let res = reader.for_each_entries(|entry, r| {
-        if progress.is_cancelled() {
-            return Ok(false);
-        }
-        let name = entry.name().to_string();
-        let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
-        progress.on_progress(&name, pct, 100);
+    if archive.files.is_empty() {
+        progress.on_progress("", 100, 100);
+    }
 
-        let target = match safe_resolve(dest_dir, &name) {
-            Ok(p) => p,
-            Err(e) => {
-                errors.push(format!("{name}: {e}"));
-                return Ok(true);
+    for block_index in 0..archive.blocks.len() {
+        if cancelled || progress.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let block_enc = block_is_encrypted(&archive, block_index);
+        let block_dec = BlockDecoder::new(1, block_index, &archive, &pw, &mut file);
+        let block_res = block_dec.for_each_entries(&mut |entry, r| {
+            if progress.is_cancelled() {
+                cancelled = true;
+                return Ok(false);
             }
-        };
-
-        if entry.is_directory() {
-            if let Err(e) = fs::create_dir_all(&target) {
-                errors.push(format!("{name}: {e}"));
-            }
-            return Ok(true);
-        }
-
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-
-        let write_res: Result<(), String> = (|| {
-            let mut writer =
-                BufWriter::with_capacity(DEFAULT_BUFFER, File::create(&target).map_err(|e| e.to_string())?);
-            loop {
-                let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                done_bytes = done_bytes.saturating_add(n as u64);
-                let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
+            let name = entry.name().to_string();
+            let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
+            if pct != last_pct {
+                last_pct = pct;
                 progress.on_progress(&name, pct, 100);
             }
-            writer.flush().map_err(|e| e.to_string())?;
-            Ok(())
-        })();
 
-        match write_res {
-            Ok(()) => {
-                if entry.has_last_modified_date {
-                    set_mtime(&target, nt_to_millis(entry.last_modified_date()));
+            let target = match safe_resolve(dest_dir, &name) {
+                Ok(p) => p,
+                Err(e) => {
+                    errors.push(format!("{name}: {e}"));
+                    if !drain_reader(r, &mut buf, Some(progress))? {
+                        cancelled = true;
+                        return Ok(false);
+                    }
+                    return Ok(true);
                 }
+            };
+
+            if entry.is_directory() {
+                if let Err(e) = fs::create_dir_all(&target) {
+                    errors.push(format!("{name}: {e}"));
+                }
+                return Ok(true);
             }
-            Err(msg) => {
-                let mapped = map_7z_error(&msg, pw_opt);
-                if matches!(mapped, EngineError::PasswordRequired | EngineError::WrongPassword) {
-                    let _ = fs::remove_file(&target);
-                    fatal_err = Some(mapped);
+
+            let actual_target = match resolve_extract_target(target, &name, progress) {
+                TargetResolution::Write(p) => p,
+                TargetResolution::Skip => {
+                    done_bytes = done_bytes.saturating_add(entry.size());
+                    if !drain_reader(r, &mut buf, Some(progress))? {
+                        cancelled = true;
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                }
+                TargetResolution::Cancel => {
+                    cancelled = true;
                     return Ok(false);
                 }
-                errors.push(format!("{name}: {msg}"));
+            };
+
+            if let Some(parent) = actual_target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+
+            let mut cancelled_mid_file = false;
+            let write_res: Result<(), EntryIoErr> = (|| {
+                let out_file = File::create(&actual_target).map_err(EntryIoErr::Write)?;
+                let mut writer = BufWriter::with_capacity(DEFAULT_BUFFER, out_file);
+                loop {
+                    if progress.is_cancelled() {
+                        cancelled_mid_file = true;
+                        break;
+                    }
+                    let n = r.read(&mut buf).map_err(EntryIoErr::Read)?;
+                    if n == 0 {
+                        break;
+                    }
+                    writer.write_all(&buf[..n]).map_err(EntryIoErr::Write)?;
+                    done_bytes = done_bytes.saturating_add(n as u64);
+                    let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
+                    if pct != last_pct {
+                        last_pct = pct;
+                        progress.on_progress(&name, pct, 100);
+                    }
+                }
+                if !cancelled_mid_file {
+                    writer.flush().map_err(EntryIoErr::Write)?;
+                }
+                Ok(())
+            })();
+
+            if cancelled_mid_file {
+                let _ = fs::remove_file(&actual_target);
+                cancelled = true;
+                return Ok(false);
+            }
+
+            match write_res {
+                Ok(()) => {
+                    if entry.has_last_modified_date {
+                        set_mtime(&actual_target, nt_to_millis(entry.last_modified_date()));
+                    }
+                }
+                Err(EntryIoErr::Read(e)) => {
+                    let _ = fs::remove_file(&actual_target);
+                    if block_enc || pw_opt.is_some() {
+                        let mapped = if pw_opt.is_some() {
+                            EngineError::WrongPassword
+                        } else {
+                            EngineError::PasswordRequired
+                        };
+                        fatal_err = Some(mapped);
+                        return Ok(false);
+                    }
+                    errors.push(format!("{name}: {e}"));
+                }
+                Err(EntryIoErr::Write(e)) => {
+                    let _ = fs::remove_file(&actual_target);
+                    errors.push(format!("{name}: {e}"));
+                    // Keep solid stream aligned for remaining entries in this block.
+                    if let Ok(false) = drain_reader(r, &mut buf, Some(progress)) {
+                        cancelled = true;
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        });
+
+        if let Some(err) = fatal_err.take() {
+            return Err(err);
+        }
+        if let Err(e) = block_res {
+            return Err(map_7z_err(&e, pw_opt, block_enc));
+        }
+        if cancelled {
+            break;
+        }
+    }
+
+    // Handle directories and empty files (no block associated).
+    if !cancelled {
+        for (file_index, entry) in archive.files.iter().enumerate() {
+            if progress.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            if archive
+                .stream_map
+                .file_block_index
+                .get(file_index)
+                .and_then(|o| *o)
+                .is_some()
+            {
+                continue;
+            }
+            let name = entry.name().to_string();
+            let target = match safe_resolve(dest_dir, &name) {
+                Ok(p) => p,
+                Err(e) => {
+                    errors.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            if entry.is_directory() {
+                if let Err(e) = fs::create_dir_all(&target) {
+                    errors.push(format!("{name}: {e}"));
+                }
+            } else {
+                let actual_target = match resolve_extract_target(target, &name, progress) {
+                    TargetResolution::Write(p) => p,
+                    TargetResolution::Skip => continue,
+                    TargetResolution::Cancel => {
+                        cancelled = true;
+                        break;
+                    }
+                };
+                if let Some(parent) = actual_target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Err(e) = File::create(&actual_target) {
+                    errors.push(format!("{name}: {e}"));
+                } else if entry.has_last_modified_date {
+                    set_mtime(&actual_target, nt_to_millis(entry.last_modified_date()));
+                }
             }
         }
-        Ok(true)
-    });
-
-    if let Some(err) = fatal_err {
-        return Err(err);
     }
-    if let Err(e) = res {
-        return Err(map_7z_error(&e.to_string(), pw_opt));
+
+    if !cancelled {
+        progress.on_progress("", 100, 100);
     }
     Ok(errors)
 }
@@ -237,40 +421,105 @@ pub fn extract_entry(
         Some(p) => Password::from(p),
         None => Password::empty(),
     };
-    let mut reader =
-        ArchiveReader::open(path, pw).map_err(|e| map_7z_error(&e.to_string(), pw_opt))?;
+    let mut file = BufReader::new(File::open(path)?);
+    let archive = Archive::read(&mut file, &pw)
+        .map_err(|e| map_7z_err(&e, pw_opt, pw_opt.is_some()))?;
+
+    let mut matched_idx: Option<usize> = None;
+    for (idx, entry) in archive.files.iter().enumerate() {
+        if normalize_entry_name(entry.name()) == wanted {
+            matched_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(file_idx) = matched_idx else {
+        return Ok(false);
+    };
+
+    let target_entry = &archive.files[file_idx];
+    if target_entry.is_directory() {
+        fs::create_dir_all(dest)?;
+        return Ok(true);
+    }
+
+    let block_opt = archive
+        .stream_map
+        .file_block_index
+        .get(file_idx)
+        .and_then(|o| *o);
+    let Some(block_index) = block_opt else {
+        // Empty file with no block stream.
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        File::create(dest)?;
+        return Ok(true);
+    };
+
+    let block_enc = block_is_encrypted(&archive, block_index);
+    if block_enc && pw_opt.is_none() {
+        return Err(EngineError::PasswordRequired);
+    }
+
     let mut found = false;
     let mut fatal_err: Option<EngineError> = None;
     let mut buf = vec![0u8; DEFAULT_BUFFER];
 
-    let res = reader.for_each_entries(|entry, r| {
+    let block_dec = BlockDecoder::new(1, block_index, &archive, &pw, &mut file);
+    let res = block_dec.for_each_entries(&mut |entry, r| {
         if normalize_entry_name(entry.name()) != wanted {
+            // Must drain preceding entries in solid blocks so the stream cursor stays aligned.
+            if let Err(e) = drain_reader(r, &mut buf, None) {
+                fatal_err = Some(if block_enc || pw_opt.is_some() {
+                    if pw_opt.is_some() {
+                        EngineError::WrongPassword
+                    } else {
+                        EngineError::PasswordRequired
+                    }
+                } else {
+                    EngineError::Io(e)
+                });
+                return Ok(false);
+            }
             return Ok(true);
         }
         found = true;
-        if entry.is_directory() {
-            let _ = fs::create_dir_all(dest);
-            return Ok(false);
-        }
         if let Some(parent) = dest.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let write_res: Result<(), String> = (|| {
-            let mut writer =
-                BufWriter::with_capacity(DEFAULT_BUFFER, File::create(dest).map_err(|e| e.to_string())?);
+        let write_res: Result<(), EntryIoErr> = (|| {
+            let mut writer = BufWriter::with_capacity(
+                DEFAULT_BUFFER,
+                File::create(dest).map_err(EntryIoErr::Write)?,
+            );
             loop {
-                let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+                let n = r.read(&mut buf).map_err(EntryIoErr::Read)?;
                 if n == 0 {
                     break;
                 }
-                writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                writer.write_all(&buf[..n]).map_err(EntryIoErr::Write)?;
             }
-            writer.flush().map_err(|e| e.to_string())?;
+            writer.flush().map_err(EntryIoErr::Write)?;
             Ok(())
         })();
-        if let Err(msg) = write_res {
-            let _ = fs::remove_file(dest);
-            fatal_err = Some(map_7z_error(&msg, pw_opt));
+        match write_res {
+            Ok(()) => {}
+            Err(EntryIoErr::Read(e)) => {
+                let _ = fs::remove_file(dest);
+                fatal_err = Some(if block_enc || pw_opt.is_some() {
+                    if pw_opt.is_some() {
+                        EngineError::WrongPassword
+                    } else {
+                        EngineError::PasswordRequired
+                    }
+                } else {
+                    EngineError::Io(e)
+                });
+            }
+            Err(EntryIoErr::Write(e)) => {
+                let _ = fs::remove_file(dest);
+                fatal_err = Some(EngineError::Io(e));
+            }
         }
         Ok(false)
     });
@@ -279,7 +528,7 @@ pub fn extract_entry(
         return Err(err);
     }
     if let Err(e) = res {
-        return Err(map_7z_error(&e.to_string(), pw_opt));
+        return Err(map_7z_err(&e, pw_opt, block_enc));
     }
     Ok(found)
 }
@@ -295,74 +544,241 @@ pub fn extract_selected(
     if selected.is_empty() {
         return Ok(Vec::new());
     }
-    fs::create_dir_all(dest_dir)?;
     let pw_opt = password.filter(|s| !s.is_empty());
     let pw = match pw_opt {
         Some(p) => Password::from(p),
         None => Password::empty(),
     };
-    let mut reader =
-        ArchiveReader::open(path, pw).map_err(|e| map_7z_error(&e.to_string(), pw_opt))?;
+    let mut file = BufReader::new(File::open(path)?);
+    let archive = Archive::read(&mut file, &pw)
+        .map_err(|e| map_7z_err(&e, pw_opt, pw_opt.is_some()))?;
+
+    let mut needed_blocks = BTreeSet::new();
+    let mut matched_by_name: HashMap<String, String> = HashMap::new();
+    let mut empty_matches: Vec<(String, bool, i64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for (idx, entry) in archive.files.iter().enumerate() {
+        let Some(rel) = match_selected(entry.name(), inner_base, selected) else {
+            continue;
+        };
+        let block_opt = archive
+            .stream_map
+            .file_block_index
+            .get(idx)
+            .and_then(|o| *o);
+        match block_opt {
+            Some(bi) => {
+                needed_blocks.insert(bi);
+                matched_by_name.insert(normalize_entry_name(entry.name()), rel);
+                total_bytes = total_bytes.saturating_add(entry.size());
+            }
+            None => {
+                let mtime = if entry.has_last_modified_date {
+                    nt_to_millis(entry.last_modified_date())
+                } else {
+                    0
+                };
+                empty_matches.push((rel, entry.is_directory(), mtime));
+            }
+        }
+    }
+
+    let any_needed_enc = needed_blocks
+        .iter()
+        .any(|bi| block_is_encrypted(&archive, *bi));
+    if any_needed_enc && pw_opt.is_none() {
+        return Err(EngineError::PasswordRequired);
+    }
+
+    fs::create_dir_all(dest_dir)?;
+    let total_bytes = total_bytes.max(1);
+    let mut done_bytes: u64 = 0;
+    let mut last_pct: i32 = -1;
     let mut errors = Vec::new();
     let mut fatal_err: Option<EngineError> = None;
-    let mut done = 0i32;
+    let mut cancelled = false;
     let mut buf = vec![0u8; DEFAULT_BUFFER];
 
-    let res = reader.for_each_entries(|entry, r| {
-        if progress.is_cancelled() {
-            return Ok(false);
+    for block_index in needed_blocks {
+        if cancelled || progress.is_cancelled() {
+            cancelled = true;
+            break;
         }
-        let Some(rel) = match_selected(entry.name(), inner_base, selected) else {
-            return Ok(true);
-        };
-        done += 1;
-        progress.on_progress(&rel, done, 0);
-
-        let target = match safe_resolve(dest_dir, &rel) {
-            Ok(p) => p,
-            Err(e) => {
-                errors.push(format!("{rel}: {e}"));
-                return Ok(true);
-            }
-        };
-        if entry.is_directory() {
-            let _ = fs::create_dir_all(&target);
-            return Ok(true);
-        }
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let write_res: Result<(), String> = (|| {
-            let mut writer =
-                BufWriter::with_capacity(DEFAULT_BUFFER, File::create(&target).map_err(|e| e.to_string())?);
-            loop {
-                let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            }
-            writer.flush().map_err(|e| e.to_string())?;
-            Ok(())
-        })();
-        if let Err(msg) = write_res {
-            let _ = fs::remove_file(&target);
-            let mapped = map_7z_error(&msg, pw_opt);
-            if matches!(mapped, EngineError::PasswordRequired | EngineError::WrongPassword) {
-                fatal_err = Some(mapped);
+        let block_enc = block_is_encrypted(&archive, block_index);
+        let block_dec = BlockDecoder::new(1, block_index, &archive, &pw, &mut file);
+        let block_res = block_dec.for_each_entries(&mut |entry, r| {
+            if progress.is_cancelled() {
+                cancelled = true;
                 return Ok(false);
             }
-            errors.push(format!("{rel}: {msg}"));
-        }
-        Ok(true)
-    });
+            let norm = normalize_entry_name(entry.name());
+            let Some(rel) = matched_by_name.get(&norm).cloned() else {
+                // Drain non-matching entry so subsequent entries in a solid block stay aligned.
+                if let Err(e) = drain_reader(r, &mut buf, Some(progress)) {
+                    fatal_err = Some(if block_enc || pw_opt.is_some() {
+                        if pw_opt.is_some() {
+                            EngineError::WrongPassword
+                        } else {
+                            EngineError::PasswordRequired
+                        }
+                    } else {
+                        EngineError::Io(e)
+                    });
+                    return Ok(false);
+                }
+                return Ok(true);
+            };
+            let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
+            if pct != last_pct {
+                last_pct = pct;
+                progress.on_progress(&rel, pct, 100);
+            }
 
-    if let Some(err) = fatal_err {
-        return Err(err);
+            let target = match safe_resolve(dest_dir, &rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    errors.push(format!("{rel}: {e}"));
+                    if let Ok(false) = drain_reader(r, &mut buf, Some(progress)) {
+                        cancelled = true;
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                }
+            };
+            if entry.is_directory() {
+                let _ = fs::create_dir_all(&target);
+                return Ok(true);
+            }
+
+            let actual_target = match resolve_extract_target(target, &rel, progress) {
+                TargetResolution::Write(p) => p,
+                TargetResolution::Skip => {
+                    done_bytes = done_bytes.saturating_add(entry.size());
+                    if let Ok(false) = drain_reader(r, &mut buf, Some(progress)) {
+                        cancelled = true;
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                }
+                TargetResolution::Cancel => {
+                    cancelled = true;
+                    return Ok(false);
+                }
+            };
+
+            if let Some(parent) = actual_target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+
+            let mut cancelled_mid_file = false;
+            let write_res: Result<(), EntryIoErr> = (|| {
+                let mut writer = BufWriter::with_capacity(
+                    DEFAULT_BUFFER,
+                    File::create(&actual_target).map_err(EntryIoErr::Write)?,
+                );
+                loop {
+                    if progress.is_cancelled() {
+                        cancelled_mid_file = true;
+                        break;
+                    }
+                    let n = r.read(&mut buf).map_err(EntryIoErr::Read)?;
+                    if n == 0 {
+                        break;
+                    }
+                    writer.write_all(&buf[..n]).map_err(EntryIoErr::Write)?;
+                    done_bytes = done_bytes.saturating_add(n as u64);
+                    let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
+                    if pct != last_pct {
+                        last_pct = pct;
+                        progress.on_progress(&rel, pct, 100);
+                    }
+                }
+                if !cancelled_mid_file {
+                    writer.flush().map_err(EntryIoErr::Write)?;
+                }
+                Ok(())
+            })();
+
+            if cancelled_mid_file {
+                let _ = fs::remove_file(&actual_target);
+                cancelled = true;
+                return Ok(false);
+            }
+
+            match write_res {
+                Ok(()) => {
+                    if entry.has_last_modified_date {
+                        set_mtime(&actual_target, nt_to_millis(entry.last_modified_date()));
+                    }
+                }
+                Err(EntryIoErr::Read(e)) => {
+                    let _ = fs::remove_file(&actual_target);
+                    if block_enc || pw_opt.is_some() {
+                        fatal_err = Some(if pw_opt.is_some() {
+                            EngineError::WrongPassword
+                        } else {
+                            EngineError::PasswordRequired
+                        });
+                        return Ok(false);
+                    }
+                    errors.push(format!("{rel}: {e}"));
+                }
+                Err(EntryIoErr::Write(e)) => {
+                    let _ = fs::remove_file(&actual_target);
+                    errors.push(format!("{rel}: {e}"));
+                    if let Ok(false) = drain_reader(r, &mut buf, Some(progress)) {
+                        cancelled = true;
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        });
+
+        if let Some(err) = fatal_err.take() {
+            return Err(err);
+        }
+        if let Err(e) = block_res {
+            return Err(map_7z_err(&e, pw_opt, block_enc));
+        }
+        if cancelled {
+            break;
+        }
     }
-    if let Err(e) = res {
-        return Err(map_7z_error(&e.to_string(), pw_opt));
+
+    if !cancelled {
+        for (rel, is_dir, mtime) in empty_matches {
+            if progress.is_cancelled() {
+                break;
+            }
+            let target = match safe_resolve(dest_dir, &rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    errors.push(format!("{rel}: {e}"));
+                    continue;
+                }
+            };
+            if is_dir {
+                let _ = fs::create_dir_all(&target);
+            } else {
+                let actual_target = match resolve_extract_target(target, &rel, progress) {
+                    TargetResolution::Write(p) => p,
+                    TargetResolution::Skip => continue,
+                    TargetResolution::Cancel => break,
+                };
+                if let Some(parent) = actual_target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Err(e) = File::create(&actual_target) {
+                    errors.push(format!("{rel}: {e}"));
+                } else {
+                    set_mtime(&actual_target, mtime);
+                }
+            }
+        }
     }
+
     Ok(errors)
 }
 

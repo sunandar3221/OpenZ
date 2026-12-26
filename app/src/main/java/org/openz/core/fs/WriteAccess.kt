@@ -53,6 +53,14 @@ object WriteAccess {
         return ShizukuShell.delete(target.absolutePath)
     }
 
+    fun deleteRecursively(target: File): Boolean {
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { deleteRecursively(it) }
+        }
+        if (delete(target)) return true
+        return ShizukuShell.delete(target.absolutePath)
+    }
+
     fun rename(from: File, to: File): Boolean =
         from.renameTo(to) || ShizukuShell.rename(from.absolutePath, to.absolutePath)
 

@@ -176,7 +176,7 @@ fun EntryLeadingIcon(entry: FsEntry, inArchive: Boolean, size: Dp, archive: Arch
             !inArchive && entry.kind == EntryKind.IMAGE -> {
                 val imageRequest = remember(entry.path, entry.modified) {
                     ImageRequest.Builder(context)
-                        .data(File(entry.path))
+                        .data(if (entry.path.startsWith("content://")) android.net.Uri.parse(entry.path) else File(entry.path))
                         .size(128, 128)
                         .crossfade(false)
                         .build()

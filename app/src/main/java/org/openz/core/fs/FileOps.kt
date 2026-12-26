@@ -22,6 +22,13 @@ private val SHORT_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("
 
 typealias Reporter = (detail: String, current: Int, total: Int) -> Unit
 
+enum class FileConflictAction(val code: Int) {
+    OVERWRITE(0),
+    SKIP(1),
+    KEEP_BOTH(2),
+    CANCEL(3)
+}
+
 /**
  * Plain java.io file access. OpenZ asks for MANAGE_EXTERNAL_STORAGE on Android 11+
  * so the whole tree (internal storage, SD cards, /) is readable and writable,
@@ -235,7 +242,8 @@ object FileOps {
         targetDir: File,
         move: Boolean,
         report: Reporter,
-        cancelled: AtomicBoolean
+        cancelled: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.KEEP_BOTH }
     ): List<String> {
         val errors = ArrayList<String>()
         val total = sources.sumOf { countEntries(it) }.coerceAtLeast(1)
@@ -251,11 +259,46 @@ object FileOps {
                 errors += "${src.name}: Cannot copy folder into itself"
                 continue
             }
-            val dest = uniqueChild(targetDir, src.name)
+            val srcIsDir = ReadAccess.isDirectory(src)
+            val sameDirCopy = !move && src.parentFile?.absolutePath == targetDir.absolutePath
+            val candidate = File(targetDir, src.name)
+            val dest = if (sameDirCopy) {
+                uniqueChild(targetDir, src.name)
+            } else if (WriteAccess.exists(candidate)) {
+                when (onConflict(src.name, srcIsDir)) {
+                    FileConflictAction.CANCEL -> {
+                        cancelled.set(true)
+                        break
+                    }
+                    FileConflictAction.SKIP -> continue
+                    FileConflictAction.KEEP_BOTH -> uniqueChild(targetDir, src.name)
+                    FileConflictAction.OVERWRITE -> {
+                        val destIsDir = ReadAccess.isDirectory(candidate)
+                        if (srcIsDir && !destIsDir) {
+                            WriteAccess.delete(candidate)
+                        } else if (!srcIsDir && destIsDir) {
+                            WriteAccess.deleteRecursively(candidate)
+                        }
+                        candidate
+                    }
+                }
+            } else {
+                candidate
+            }
+
+            if (move && !WriteAccess.exists(dest) && WriteAccess.rename(src, dest)) {
+                done += countEntries(dest)
+                report(src.name, done.coerceAtMost(total), total)
+                continue
+            }
+
             val before = errors.size
-            done = copyOne(src, dest, report, cancelled, done, total, errors)
-            if (errors.size != before) continue
-            if (move && WriteAccess.exists(src) && !WriteAccess.delete(src)) errors += src.absolutePath
+            val skippedFlag = AtomicBoolean(false)
+            done = copyOne(src, dest, report, cancelled, done, total, errors, skippedFlag, onConflict)
+            if (cancelled.get() || errors.size != before || skippedFlag.get()) continue
+            if (move && WriteAccess.exists(src) && !WriteAccess.deleteRecursively(src)) {
+                errors += src.absolutePath
+            }
         }
         return errors
     }
@@ -292,7 +335,16 @@ object FileOps {
 
     private fun collect(f: File, out: MutableList<File>) {
         out += f
-        if (f.isDirectory) f.listFiles()?.forEach { collect(it, out) }
+        if (f.isDirectory) {
+            val direct = f.listFiles()
+            if (direct != null) {
+                direct.forEach { collect(it, out) }
+            } else {
+                ReadAccess.list(f)?.forEach { collect(it.file, out) }
+            }
+        } else if (!f.exists() && ReadAccess.isDirectory(f)) {
+            ReadAccess.list(f)?.forEach { collect(it.file, out) }
+        }
     }
 
     private fun countEntries(f: File): Int =
@@ -305,18 +357,45 @@ object FileOps {
         cancelled: AtomicBoolean,
         doneIn: Int,
         total: Int,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        skipped: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction
     ): Int {
         var done = doneIn
         if (ReadAccess.isDirectory(src)) {
-            if (!dest.isDirectory && !WriteAccess.mkdirs(dest)) {
+            if (!ReadAccess.isDirectory(dest) && !WriteAccess.mkdirs(dest)) {
                 errors += src.absolutePath
                 return done
             }
             ReadAccess.list(src)?.forEach { child ->
-                if (!cancelled.get()) {
-                    done = copyOne(child.file, File(dest, child.file.name), report, cancelled, done, total, errors)
+                if (cancelled.get()) return@forEach
+                val childIsDir = child.isDirectory
+                val childCandidate = File(dest, child.file.name)
+                val childDest = if (WriteAccess.exists(childCandidate)) {
+                    when (onConflict(child.file.name, childIsDir)) {
+                        FileConflictAction.CANCEL -> {
+                            cancelled.set(true)
+                            return@forEach
+                        }
+                        FileConflictAction.SKIP -> {
+                            skipped.set(true)
+                            return@forEach
+                        }
+                        FileConflictAction.KEEP_BOTH -> uniqueChild(dest, child.file.name)
+                        FileConflictAction.OVERWRITE -> {
+                            val existingIsDir = ReadAccess.isDirectory(childCandidate)
+                            if (childIsDir && !existingIsDir) {
+                                WriteAccess.delete(childCandidate)
+                            } else if (!childIsDir && existingIsDir) {
+                                WriteAccess.deleteRecursively(childCandidate)
+                            }
+                            childCandidate
+                        }
+                    }
+                } else {
+                    childCandidate
                 }
+                done = copyOne(child.file, childDest, report, cancelled, done, total, errors, skipped, onConflict)
             }
             return done
         }

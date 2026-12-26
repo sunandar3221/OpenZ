@@ -98,11 +98,11 @@ enum class ArchiveFormat(
 
         /** Fallback magic-byte detection when an incoming content:// URI has no extension. */
         fun detectByMagic(file: java.io.File): ArchiveFormat? = runCatching {
-            val buf = ByteArray(8)
+            val buf = ByteArray(265)
             val n = file.inputStream().use { it.read(buf) }
             when {
                 n >= 4 && buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte() &&
-                    (buf[2] == 0x03.toByte() || buf[2] == 0x05.toByte()) -> ZIP
+                    (buf[2] == 0x03.toByte() || buf[2] == 0x05.toByte() || buf[2] == 0x07.toByte()) -> ZIP
                 n >= 6 && buf[0] == 0x37.toByte() && buf[1] == 0x7A.toByte() &&
                     buf[2] == 0xBC.toByte() && buf[3] == 0xAF.toByte() &&
                     buf[4] == 0x27.toByte() && buf[5] == 0x1C.toByte() -> SEVEN_ZIP
@@ -117,6 +117,9 @@ enum class ArchiveFormat(
                     buf[2] == 0x2F.toByte() && buf[3] == 0xFD.toByte() -> ZSTD
                 n >= 4 && buf[0] == 0x04.toByte() && buf[1] == 0x22.toByte() &&
                     buf[2] == 0x4D.toByte() && buf[3] == 0x18.toByte() -> LZ4
+                n >= 262 && buf[257] == 'u'.code.toByte() && buf[258] == 's'.code.toByte() &&
+                    buf[259] == 't'.code.toByte() && buf[260] == 'a'.code.toByte() &&
+                    buf[261] == 'r'.code.toByte() -> TAR
                 else -> null
             }
         }.getOrNull()

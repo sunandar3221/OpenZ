@@ -445,7 +445,7 @@ private fun OpenZAppContent(
         }
     }
 
-    val hasParent = state.inArchive || File(state.dir).parentFile != null
+    val hasParent = state.inArchive || state.inSaf || File(state.dir).parentFile != null
     val selectedBytes = remember(state.selected, state.entries) {
         if (state.selected.isEmpty()) 0L
         else state.entries.sumOf { if (!it.isDirectory && it.name in state.selected) it.size.coerceAtLeast(0L) else 0L }
@@ -540,6 +540,7 @@ private fun OpenZAppContent(
                 } else if (searching) {
                     SearchTopBar(
                         query = state.query,
+                        inArchive = state.inArchive,
                         onQuery = vm::setQuery,
                         onBack = {
                             searching = false
@@ -563,6 +564,8 @@ private fun OpenZAppContent(
                         onNewFile = { dialog = AppDialog.NewFile },
                         onCompress = { dialog = AppDialog.Compress },
                         onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
+                        onExtractHere = { vm.extractHere() },
+                        onRefresh = vm::refresh,
                         onPlugins = {
                             vm.refreshPlugins()
                             dialog = AppDialog.Plugins
@@ -728,9 +731,9 @@ private fun OpenZAppContent(
                 }
             }
             Column(modifier = Modifier.fillMaxSize()) {
-                val showStorageStrip by remember(inMultiSelect, searching, state.inArchive, userRefreshing) {
+                val showStorageStrip by remember(inMultiSelect, searching, state.inArchive, state.inSaf, userRefreshing) {
                     derivedStateOf {
-                        !inMultiSelect && !searching && !state.inArchive && (pullState.distanceFraction > 0.15f || userRefreshing)
+                        !inMultiSelect && !searching && !state.inArchive && !state.inSaf && (pullState.distanceFraction > 0.15f || userRefreshing)
                     }
                 }
                 AnimatedVisibility(visible = showStorageStrip) {
@@ -1045,7 +1048,7 @@ private fun OpenZAppContent(
             },
             onText = {
                 selectionActionsOpen = false
-                state.selection.firstOrNull()?.let { vm.openText(it.toFile()) }
+                state.selection.firstOrNull()?.let { vm.openEntryAsText(it) }
             },
             onSaveCopy = {
                 selectionActionsOpen = false
@@ -1139,7 +1142,9 @@ private fun OpenZAppContent(
         ItemContextBottomSheet(
             entry = entry,
             inArchive = state.inArchive,
-            isFavorite = entry.isDirectory && entry.path in state.settings.favorites,
+            inSaf = state.inSaf,
+            canDeleteInArchive = state.archive?.format == ArchiveFormat.ZIP,
+            isFavorite = !state.inSaf && entry.isDirectory && entry.path in state.settings.favorites,
             onDismiss = { contextEntry = null },
             onOpen = {
                 contextEntry = null
@@ -1159,6 +1164,7 @@ private fun OpenZAppContent(
             },
             onCompress = {
                 contextEntry = null
+                vm.clearSelection()
                 vm.toggleSelect(entry.name)
                 dialog = AppDialog.Compress
             },
@@ -1204,7 +1210,9 @@ private fun OpenZAppContent(
         )
     }
 
-    progress?.let { ProgressDialog(it, onCancel = vm::cancelTask) }
+    if (state.fileConflictPrompt == null) {
+        progress?.let { ProgressDialog(it, onCancel = vm::cancelTask) }
+    }
 
     state.passwordPrompt?.let { purpose ->
         PasswordDialog(
@@ -1215,12 +1223,10 @@ private fun OpenZAppContent(
         )
     }
 
-    state.fileConflictPrompt?.let { conflictName ->
+    state.fileConflictPrompt?.let { prompt ->
         FileConflictDialog(
-            fileName = conflictName,
-            onOverwrite = { vm.resolveFileConflict(FileConflictAction.OVERWRITE) },
-            onKeepBoth = { vm.resolveFileConflict(FileConflictAction.KEEP_BOTH) },
-            onDismiss = { vm.resolveFileConflict(FileConflictAction.CANCEL) }
+            prompt = prompt,
+            onResolve = vm::resolveFileConflict
         )
     }
 
@@ -1276,9 +1282,10 @@ private fun OpenZAppContent(
         AppDialog.Compress -> CompressDialog(
             defaultName = defaultArchiveName(state),
             defaultLevel = state.settings.compressionLevel,
-            defaultDestDir = state.dir,
+            defaultDestDir = if (state.inSaf) state.safStack.last().second else state.dir,
             availableEntries = state.entries,
-            initialSources = state.selection.map { it.toFile() },
+            initialSelectedPaths = state.selection.map { it.path }.toSet(),
+            isSafDest = state.inSaf,
             onDismiss = { dialog = null },
             onConfirm = { name, format, password, level, deleteSource, sources, destDir ->
                 selectionMode = SelectionMode.NONE
@@ -1383,6 +1390,7 @@ private fun defaultArchiveName(state: BrowserUiState): String {
     val single = state.selection.firstOrNull()
     return when {
         state.selection.size == 1 && single != null -> single.name
+        state.inSaf -> state.safStack.lastOrNull()?.first?.ifBlank { "archive" } ?: "archive"
         state.dir.isNotEmpty() -> File(state.dir).name.ifEmpty { "archive" }
         else -> "archive"
     }
@@ -1392,7 +1400,7 @@ private fun defaultExtractDest(state: BrowserUiState): String {
     val archive = state.archive
     return if (archive != null) {
         val base = archive.sourceDir ?: File("/")
-        File(base, archive.name.substringBeforeLast('.', archive.name)).absolutePath
+        File(base, ArchiveFormat.stripExtension(archive.name)).absolutePath
     } else {
         state.dir
     }
@@ -1531,6 +1539,7 @@ private fun BrowserTopBar(
 @Composable
 private fun SearchTopBar(
     query: String,
+    inArchive: Boolean,
     onQuery: (String) -> Unit,
     onBack: () -> Unit,
     overflowOpen: Boolean,
@@ -1542,6 +1551,8 @@ private fun SearchTopBar(
     onNewFile: () -> Unit,
     onCompress: () -> Unit,
     onOpenFile: () -> Unit,
+    onExtractHere: () -> Unit,
+    onRefresh: () -> Unit,
     onPlugins: () -> Unit,
     onSettings: () -> Unit,
     onAbout: () -> Unit
@@ -1594,15 +1605,15 @@ private fun SearchTopBar(
                 }
                 OverflowPopupMenu(
                     expanded = overflowOpen,
-                    inArchive = false,
+                    inArchive = inArchive,
                     onDismiss = onDismissPopup,
                     onMultiSelect = onMultiSelect,
                     onNewFolder = onNewFolder,
                     onNewFile = onNewFile,
                     onCompress = onCompress,
                     onOpenFile = onOpenFile,
-                    onExtractHere = {},
-                    onRefresh = {},
+                    onExtractHere = onExtractHere,
+                    onRefresh = onRefresh,
                     onPlugins = onPlugins,
                     onSettings = onSettings,
                     onAbout = onAbout
@@ -2020,7 +2031,7 @@ private fun FileTapBottomSheet(
     val ext = entry.name.substringAfterLast('.', "").lowercase()
     val isPackage = !inArchive && ext in setOf("apk", "xapk", "apks", "apkm")
     val isArchive = !inArchive && entry.format != null && !isPackage
-    val baseName = entry.name.substringBeforeLast('.', entry.name)
+    val baseName = ArchiveFormat.stripExtension(entry.name)
 
     Box(
         modifier = Modifier
@@ -2116,6 +2127,8 @@ private fun FileTapBottomSheet(
 private fun ItemContextBottomSheet(
     entry: FsEntry,
     inArchive: Boolean,
+    inSaf: Boolean,
+    canDeleteInArchive: Boolean,
     isFavorite: Boolean,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
@@ -2168,7 +2181,7 @@ private fun ItemContextBottomSheet(
                     SheetActionRow(Icons.Outlined.OpenInNew, s.openWith, onOpenWith)
                     SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
                 }
-                if (entry.isDirectory && !inArchive) {
+                if (entry.isDirectory && !inArchive && !inSaf) {
                     SheetActionRow(
                         if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
                         if (isFavorite) s.removeFromFavorites else s.addToFavorites,
@@ -2178,14 +2191,16 @@ private fun ItemContextBottomSheet(
                 if (!inArchive) {
                     SheetActionRow(Icons.Filled.Archive, s.compress, onCompress)
                 }
-                SheetActionRow(Icons.Filled.Info, "Information", onInfo)
+                SheetActionRow(Icons.Filled.Info, s.information, onInfo)
                 SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
                 if (!inArchive) {
-                    SheetActionRow(Icons.Filled.ContentCut, "Cut", onCut)
-                    SheetActionRow(Icons.Filled.Delete, "Delete", onDelete)
-                    SheetActionRow(Icons.Filled.Edit, "Rename", onRename)
+                    SheetActionRow(Icons.Filled.ContentCut, s.cut, onCut)
+                    SheetActionRow(Icons.Filled.Delete, s.delete, onDelete)
+                    SheetActionRow(Icons.Filled.Edit, s.rename, onRename)
+                } else if (canDeleteInArchive) {
+                    SheetActionRow(Icons.Filled.Delete, s.delete, onDelete)
                 }
-                SheetActionRow(Icons.Filled.CheckBox, "Select", onSelect)
+                SheetActionRow(Icons.Filled.CheckBox, s.select, onSelect)
             }
         }
     }

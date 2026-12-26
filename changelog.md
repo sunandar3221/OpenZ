@@ -1,5 +1,37 @@
 # Changelog — OpenZ
 
+## 2.3.1 — 2026-12-26
+
+Rilis perbaikan **OpenZ 2.3.1** menyelesaikan bug penghapusan file di folder SAF, kegagalan ekstraksi arsip (termasuk 7Z solid & TAR), kegagalan kata sandi ZIP/7Z/RAR, serta menambahkan dialog **Ganti / Replace** lengkap di folder SAF maupun lokal.
+
+### Perbaikan SAF & Penyimpanan
+- Memperbaiki bug di mana menghapus (`deleteSingle`) dan menyalin/memotong (`copySingle`) item di folder SAF gagal karena dipanggil sebagai path lokal (`content://...`).
+- Memperbaiki `SafStore.delete` (penghapusan folder rekursif, fallback `DocumentsContract.removeDocument`, pengecekan `!exists`, dan bug operator Elvis) serta `SafStore.rename`.
+- Memperbaiki `SafStore.openOutput` / `overwriteStream` dengan prioritas mode `"wt"`/`"rwt"` agar penimpaan file tidak meninggalkan sisa byte lama.
+- Memperbaiki `CompressDialog`, `compress`, dan `quickCompress` agar mendukung sumber dan tujuan SAF (tidak lagi membungkus URI `content://` dengan `File(...)`).
+- Memperbaiki `exportSelection`, `openEntryAsText`, navigasi tombol kembali (`hasParent`) di SAF, thumbnail gambar SAF di `FileIcons.kt`, dan menyembunyikan strip statistik lokal serta opsi Favorit yang tidak berlaku di SAF.
+- Memperbaiki `syncModifiedArchive` sehingga perubahan pada arsip ZIP yang dibuka dari SAF atau melalui Shizuku (edit teks, tambah file, hapus entri) ikut tersimpan ke file asalnya.
+- Memperbaiki `OpenZDocumentsProvider.isChildDocument` agar tidak salah mencocokkan prefix folder serupa.
+
+### Menu Ganti / Replace (Konflik File & Folder)
+- Menambahkan dialog konflik lengkap (**Timpa / Gabung & Timpa**, **Lewati**, **Bersebelahan**, **Batal**, dan centang **Terapkan ke semua**) dengan terjemahan di 5 bahasa (`EN`, `ID`, `JA`, `KO`, `ES`).
+- Mengintegrasikan `ConflictAction` ke engine Rust (`zip`, `7z`, `rar`, `tar`) dan operasi Kotlin (`FileOps.copyOrMove`, `SafStore.copy*`, `ArchiveService.extract`/`extractSelected`, `newFile`, `compress`, `quickCompress`).
+- Menyembunyikan sementara `ProgressDialog` saat dialog konflik tampil agar tombol dapat ditekan dengan jelas, serta menjaga clipboard dan file sumber ketika operasi dibatalkan atau dilewati.
+
+### Perbaikan Ekstraksi & Kata Sandi Arsip
+- Menulis ulang ekstraksi `7z` menggunakan `BlockDecoder` sehingga blok *solid* tetap sejajar saat mengekstrak satu/beberapa entri, dan error baca dibedakan dari error tulis.
+- Menambahkan fitur codec `bzip2`, `zstd`, `lzma` pada `zip` serta `deflate`, `lz4`, `zstd` pada `sevenz-rust2`.
+- Membungkus callback JNI (`on_progress`, `is_cancelled`, `on_conflict`) dan pembacaan array string dalam `with_local_frame` untuk mencegah *JNI local reference leak* pada arsip besar.
+- Memperbaiki pemetaan error kata sandi pada `zip` (`ZipError::Io` kini mempertahankan pesan error asli), `sevenz-rust2` (`PasswordRequired`/`MaybeBadPassword`/`ChecksumVerificationFailed`), dan `unrar` (guard karakter `\0` pada kata sandi serta deteksi `is_encrypted` yang akurat tanpa false positive pada file rusak).
+- Memperbaiki cache arsip SAF agar tidak terhapus saat dialog kata sandi muncul atau saat aplikasi di-resume; kunci cache pratinjau/teks kini berbasis hash path entri agar file bernama sama di folder berbeda tidak bertabrakan.
+- Memperbaiki `tar_engine` (normalisasi `./`, lewati symlink/entry khusus, dukungan *single-stream* pada `extract_selected`, dan penerusan level kompresi) serta `zip_engine.delete_entries` agar ikut menghapus seluruh isi subdirektori.
+- Memperbaiki `ArchiveFormat.detectByMagic` (deteksi `PK\x07\x08` dan header `ustar` offset 257), normalisasi & deduplikasi `archiveEntries`, `installSplitBundle` (tidak melepas `BroadcastReceiver` saat `STATUS_PENDING_USER_ACTION`), serta menyelaraskan versi `AboutDialog` menjadi `2.3.1`.
+
+### Lain-lain
+- Mengganti `substringBeforeLast('.')` dengan `ArchiveFormat.stripExtension(...)` pada nama folder ekstrak default.
+- Menambahkan opsi `Delete` untuk arsip ZIP di bottom sheet konteks dan melokalkan label aksi yang sebelumnya hardcoded.
+- Menambahkan unit test Rust dan Kotlin untuk seluruh perbaikan utama.
+
 ## 2.3.0 — 2026-12-24
 
 Rilis **OpenZ 2.3.0** memigrasikan seluruh perubahan dan fitur terbaru dari `OpenZ-Unstable` ke `OpenZ` Stable sambil mempertahankan identitas (`org.openz`), ikon asli, dan kompatibilitas pengaturan versi stabil.

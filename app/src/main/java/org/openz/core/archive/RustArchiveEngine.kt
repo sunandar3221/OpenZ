@@ -7,6 +7,7 @@ import java.io.DataInputStream
 internal interface NativeProgressCallback {
     fun onProgress(detail: String, current: Int, total: Int)
     fun isCancelled(): Boolean
+    fun onConflict(name: String, isDir: Boolean): Int = 0
 }
 
 internal object RustArchiveEngine {

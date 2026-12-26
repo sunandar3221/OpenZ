@@ -61,6 +61,10 @@ object SafStore {
         prefs.edit().putStringSet(PREF_KEY, mounts.map { "${it.label}|${it.uriString}" }.toSet()).apply()
     }
 
+    data class SafChild(val name: String, val uri: Uri, val isDirectory: Boolean)
+
+    data class CopyResult(val errors: List<String>, val skipped: Boolean = false)
+
     private val LIST_PROJECTION = arrayOf(
         Document.COLUMN_DOCUMENT_ID,
         Document.COLUMN_DISPLAY_NAME,
@@ -69,10 +73,33 @@ object SafStore {
         Document.COLUMN_LAST_MODIFIED
     )
 
-    private val NAME_PROJECTION = arrayOf(
+    private val CHILD_PROJECTION = arrayOf(
         Document.COLUMN_DOCUMENT_ID,
-        Document.COLUMN_DISPLAY_NAME
+        Document.COLUMN_DISPLAY_NAME,
+        Document.COLUMN_MIME_TYPE
     )
+
+    private val META_PROJECTION = arrayOf(
+        Document.COLUMN_DOCUMENT_ID,
+        Document.COLUMN_MIME_TYPE
+    )
+
+    private fun docIdOf(context: Context, uri: Uri): String? = runCatching {
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            DocumentsContract.getDocumentId(uri)
+        } else {
+            DocumentsContract.getTreeDocumentId(uri)
+        }
+    }.getOrNull()
+
+    private fun toDocumentUri(context: Context, uri: Uri): Uri =
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            uri
+        } else {
+            runCatching {
+                DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+            }.getOrDefault(uri)
+        }
 
     private fun childDocumentsUri(context: Context, dirUri: Uri): Uri {
         val parentDocId = if (DocumentsContract.isDocumentUri(context, dirUri)) {
@@ -81,6 +108,63 @@ object SafStore {
             DocumentsContract.getTreeDocumentId(dirUri)
         }
         return DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, parentDocId)
+    }
+
+    fun exists(context: Context, docUri: Uri): Boolean {
+        val queried = runCatching {
+            val target = toDocumentUri(context, docUri)
+            context.contentResolver.query(target, arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { c ->
+                c.moveToFirst()
+            }
+        }.getOrNull()
+        if (queried != null) return queried
+        return runCatching {
+            DocumentFile.fromSingleUri(context, toDocumentUri(context, docUri))?.exists() == true
+        }.getOrDefault(false)
+    }
+
+    fun isDirectory(context: Context, docUri: Uri): Boolean {
+        val mime = runCatching {
+            val target = toDocumentUri(context, docUri)
+            context.contentResolver.query(target, META_PROJECTION, null, null, null)?.use { c ->
+                val mimeIdx = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
+                if (c.moveToFirst() && mimeIdx >= 0) c.getString(mimeIdx) else null
+            }
+        }.getOrNull()
+        if (mime != null) return mime == Document.MIME_TYPE_DIR
+        return runCatching {
+            DocumentFile.fromTreeUri(context, docUri)?.isDirectory == true ||
+                DocumentFile.fromSingleUri(context, docUri)?.isDirectory == true
+        }.getOrDefault(false)
+    }
+
+    fun listChildren(context: Context, parentUri: Uri): List<SafChild> {
+        val fast = runCatching {
+            val childrenUri = childDocumentsUri(context, parentUri)
+            context.contentResolver.query(childrenUri, CHILD_PROJECTION, null, null, null)?.use { c ->
+                val idIdx = c.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
+                val seen = HashSet<String>(c.count.coerceAtLeast(16))
+                val out = ArrayList<SafChild>(c.count.coerceAtLeast(16))
+                while (c.moveToNext()) {
+                    val docId = if (idIdx >= 0) c.getString(idIdx) else null
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    if (docId.isNullOrEmpty() || name.isNullOrEmpty()) continue
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(parentUri, docId)
+                    if (!seen.add(childUri.toString())) continue
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                    out += SafChild(name, childUri, mime == Document.MIME_TYPE_DIR)
+                }
+                out
+            }
+        }.getOrNull()
+        if (fast != null) return fast
+        val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return emptyList()
+        return parent.listFiles().mapNotNull { child ->
+            val name = child.name ?: return@mapNotNull null
+            SafChild(name, child.uri, child.isDirectory)
+        }.distinctBy { it.uri.toString() }
     }
 
     fun list(
@@ -98,20 +182,23 @@ object SafStore {
                 val mimeIdx = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
                 val sizeIdx = c.getColumnIndex(Document.COLUMN_SIZE)
                 val modIdx = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+                val seen = HashSet<String>(c.count.coerceAtLeast(16))
                 val entries = ArrayList<FsEntry>(c.count.coerceAtLeast(16))
                 while (c.moveToNext()) {
                     val docId = if (idIdx >= 0) c.getString(idIdx) else null
                     val name = if (nameIdx >= 0) c.getString(nameIdx) else null
                     if (docId.isNullOrEmpty() || name.isNullOrEmpty()) continue
                     if (name.startsWith(".") && !showHidden) continue
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(docUri, docId)
+                    val path = childUri.toString()
+                    if (!seen.add(path)) continue
                     val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
                     val isDir = mime == Document.MIME_TYPE_DIR
                     val size = if (!isDir && sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
                     val modified = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
-                    val childUri = DocumentsContract.buildDocumentUriUsingTree(docUri, docId)
                     entries += FsEntry(
                         name = name,
-                        path = childUri.toString(),
+                        path = path,
                         isDirectory = isDir,
                         size = size,
                         modified = modified,
@@ -126,14 +213,17 @@ object SafStore {
 
         val dir = DocumentFile.fromTreeUri(context, docUri) ?: return null
         val children = dir.listFiles()
+        val seen = HashSet<String>(children.size)
         val entries = ArrayList<FsEntry>(children.size)
         for (child in children) {
             val name = child.name ?: continue
             if (name.startsWith(".") && !showHidden) continue
+            val path = child.uri.toString()
+            if (!seen.add(path)) continue
             val isDir = child.isDirectory
             entries += FsEntry(
                 name = name,
-                path = child.uri.toString(),
+                path = path,
                 isDirectory = isDir,
                 size = if (isDir) 0L else child.length(),
                 modified = child.lastModified(),
@@ -166,97 +256,149 @@ object SafStore {
     }
 
     fun findChild(context: Context, parentUri: Uri, name: String): DocumentFile? {
-        val fast = runCatching {
-            val childrenUri = childDocumentsUri(context, parentUri)
-            context.contentResolver.query(childrenUri, NAME_PROJECTION, null, null, null)?.use { c ->
-                val idIdx = c.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
-                while (c.moveToNext()) {
-                    val childName = if (nameIdx >= 0) c.getString(nameIdx) else null
-                    if (childName != null && childName.equals(name, ignoreCase = true)) {
-                        val docId = if (idIdx >= 0) c.getString(idIdx) else null
-                        if (!docId.isNullOrEmpty()) {
-                            return@use DocumentFile.fromSingleUri(
-                                context,
-                                DocumentsContract.buildDocumentUriUsingTree(parentUri, docId)
-                            )
-                        }
-                    }
-                }
-                null
-            }
-        }.getOrNull()
-        if (fast != null) return fast
-        val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return null
-        return parent.listFiles().firstOrNull { it.name?.equals(name, ignoreCase = true) == true }
+        val match = listChildren(context, parentUri).firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: return null
+        return DocumentFile.fromSingleUri(context, match.uri)
     }
 
-    fun existingNames(context: Context, parentUri: Uri): Set<String> {
-        val fast = runCatching {
-            val childrenUri = childDocumentsUri(context, parentUri)
-            context.contentResolver.query(childrenUri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
-                val nameIdx = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
-                val names = HashSet<String>(c.count.coerceAtLeast(16))
-                while (c.moveToNext()) {
-                    val n = if (nameIdx >= 0) c.getString(nameIdx) else null
-                    if (!n.isNullOrEmpty()) names += n
-                }
-                names
-            }
+    fun findChildInfo(context: Context, parentUri: Uri, name: String): SafChild? =
+        listChildren(context, parentUri).firstOrNull { it.name.equals(name, ignoreCase = true) }
+
+    fun existingNames(context: Context, parentUri: Uri): Set<String> =
+        listChildren(context, parentUri).mapTo(HashSet()) { it.name }
+
+    private fun createDirUri(context: Context, parentUri: Uri, name: String): Uri? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val docParent = toDocumentUri(context, parentUri)
+        val direct = runCatching {
+            DocumentsContract.createDocument(context.contentResolver, docParent, Document.MIME_TYPE_DIR, trimmed)
         }.getOrNull()
-        if (fast != null) return fast
-        val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return emptySet()
-        return parent.listFiles().mapNotNull { it.name }.toSet()
+        if (direct != null) return direct
+        return DocumentFile.fromTreeUri(context, docParent)?.createDirectory(trimmed)?.uri
+            ?: DocumentFile.fromTreeUri(context, parentUri)?.createDirectory(trimmed)?.uri
+    }
+
+    private fun createFileDocument(context: Context, parentUri: Uri, name: String): Uri? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val docParent = toDocumentUri(context, parentUri)
+        val mime = mimeForName(trimmed)
+        val direct = runCatching {
+            DocumentsContract.createDocument(context.contentResolver, docParent, mime, trimmed)
+        }.getOrNull()
+        if (direct != null) return direct
+        return DocumentFile.fromTreeUri(context, docParent)?.createFile(mime, trimmed)?.uri
+            ?: DocumentFile.fromTreeUri(context, parentUri)?.createFile(mime, trimmed)?.uri
     }
 
     fun createDir(context: Context, parentUri: Uri, name: String): Boolean =
-        DocumentFile.fromTreeUri(context, parentUri)?.createDirectory(name.trim()) != null
+        createDirUri(context, parentUri, name) != null
+
+    fun createDirReturningUri(context: Context, parentUri: Uri, name: String): Uri? =
+        createDirUri(context, parentUri, name)
 
     fun createFile(context: Context, parentUri: Uri, name: String, overwrite: Boolean = false): String? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
-        val parent = DocumentFile.fromTreeUri(context, parentUri) ?: return null
         if (overwrite) {
-            val existing = findChild(context, parentUri, trimmed)
+            val existing = findChildInfo(context, parentUri, trimmed)
             if (existing != null) {
-                if (writeBytes(context, existing.uri, ByteArray(0))) return existing.name ?: trimmed
-                delete(context, existing.uri)
+                if (existing.isDirectory) {
+                    delete(context, existing.uri, parentUri)
+                } else {
+                    if (overwriteStream(context, parentUri, existing.uri, trimmed) { true }) {
+                        return existing.name
+                    }
+                    delete(context, existing.uri, parentUri)
+                }
             }
         }
-        val mime = mimeForName(trimmed)
-        val createdUri = runCatching {
-            DocumentsContract.createDocument(context.contentResolver, parent.uri, mime, trimmed)
+        val createdUri = createFileDocument(context, parentUri, trimmed) ?: return null
+        val display = runCatching {
+            context.contentResolver.query(createdUri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
         }.getOrNull()
-        if (createdUri != null) return trimmed
-        return parent.createFile(mime, trimmed)?.name
+        return display?.takeIf { it.isNotBlank() } ?: trimmed
     }
 
-    fun delete(context: Context, docUri: Uri): Boolean {
-        if (runCatching { DocumentsContract.deleteDocument(context.contentResolver, docUri) }.getOrDefault(false)) {
+    fun delete(context: Context, docUri: Uri, parentUri: Uri? = null): Boolean {
+        val target = toDocumentUri(context, docUri)
+        val cr = context.contentResolver
+        if (runCatching { DocumentsContract.deleteDocument(cr, target) }.getOrDefault(false)) {
             return true
         }
-        return DocumentFile.fromTreeUri(context, docUri)?.delete()
-            ?: DocumentFile.fromSingleUri(context, docUri)?.delete()
-            ?: false
+        if (isDirectory(context, target)) {
+            val children = listChildren(context, target)
+            for (child in children) {
+                delete(context, child.uri, target)
+            }
+            if (runCatching { DocumentsContract.deleteDocument(cr, target) }.getOrDefault(false)) {
+                return true
+            }
+        }
+        if (parentUri != null) {
+            val parentDoc = toDocumentUri(context, parentUri)
+            if (runCatching { DocumentsContract.removeDocument(cr, target, parentDoc) }.getOrDefault(false)) {
+                return true
+            }
+        }
+        if (runCatching { DocumentFile.fromTreeUri(context, docUri)?.delete() == true }.getOrDefault(false)) {
+            return true
+        }
+        if (runCatching { DocumentFile.fromSingleUri(context, target)?.delete() == true }.getOrDefault(false)) {
+            return true
+        }
+        return !exists(context, target)
     }
 
     fun rename(context: Context, docUri: Uri, newName: String): Boolean {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return false
-        if (runCatching { DocumentsContract.renameDocument(context.contentResolver, docUri, trimmed) != null }.getOrDefault(false)) {
+        val target = toDocumentUri(context, docUri)
+        if (runCatching { DocumentsContract.renameDocument(context.contentResolver, target, trimmed) != null }.getOrDefault(false)) {
             return true
         }
-        return DocumentFile.fromTreeUri(context, docUri)?.renameTo(trimmed)
-            ?: DocumentFile.fromSingleUri(context, docUri)?.renameTo(trimmed)
-            ?: false
+        if (runCatching { DocumentFile.fromTreeUri(context, docUri)?.renameTo(trimmed) == true }.getOrDefault(false)) {
+            return true
+        }
+        return runCatching { DocumentFile.fromSingleUri(context, target)?.renameTo(trimmed) == true }.getOrDefault(false)
     }
 
-    fun openOutput(context: Context, docUri: Uri): OutputStream? {
-        for (mode in arrayOf("wt", "w", "rwt")) {
-            val out = runCatching { context.contentResolver.openOutputStream(docUri, mode) }.getOrNull()
+    fun openTruncatingOutput(context: Context, docUri: Uri): OutputStream? {
+        val target = toDocumentUri(context, docUri)
+        for (mode in arrayOf("wt", "rwt")) {
+            val out = runCatching { context.contentResolver.openOutputStream(target, mode) }.getOrNull()
             if (out != null) return out
         }
         return null
+    }
+
+    fun openOutput(context: Context, docUri: Uri): OutputStream? {
+        val target = toDocumentUri(context, docUri)
+        for (mode in arrayOf("wt", "rwt", "w")) {
+            val out = runCatching { context.contentResolver.openOutputStream(target, mode) }.getOrNull()
+            if (out != null) return out
+        }
+        return null
+    }
+
+    fun overwriteStream(
+        context: Context,
+        parentUri: Uri,
+        existingUri: Uri,
+        name: String,
+        writer: (OutputStream) -> Boolean
+    ): Boolean {
+        val truncOut = openTruncatingOutput(context, existingUri)
+        if (truncOut != null) {
+            return runCatching { truncOut.use(writer) }.getOrDefault(false)
+        }
+        if (!delete(context, existingUri, parentUri)) return false
+        val fresh = createFileDocument(context, parentUri, name) ?: return false
+        val freshOut = openOutput(context, fresh) ?: return false
+        return runCatching { freshOut.use(writer) }.getOrDefault(false)
     }
 
     fun writeFile(context: Context, targetUri: Uri, source: File): Boolean = runCatching {
@@ -276,44 +418,93 @@ object SafStore {
         src: File,
         parentUri: Uri,
         report: Reporter,
-        cancelled: AtomicBoolean
-    ): List<String> {
+        cancelled: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.KEEP_BOTH }
+    ): CopyResult {
         val errors = ArrayList<String>()
-        val targetName = FileOps.uniqueName(existingNames(context, parentUri), src.name)
-        copyLocalNodeToSaf(context, src, targetName, parentUri, report, cancelled, errors)
-        return errors
+        val skipped = AtomicBoolean(false)
+        copyLocalNodeToSaf(context, src, src.name, parentUri, report, cancelled, errors, skipped, onConflict)
+        return CopyResult(errors, skipped.get())
     }
 
     private fun copyLocalNodeToSaf(
         context: Context,
         src: File,
-        targetName: String,
+        desiredName: String,
         parentUri: Uri,
         report: Reporter,
         cancelled: AtomicBoolean,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        skipped: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction
     ) {
         if (cancelled.get()) return
-        val parent = DocumentFile.fromTreeUri(context, parentUri)
-        if (parent == null) {
-            errors += src.name
-            return
+        val isDir = ReadAccess.isDirectory(src)
+        val children = listChildren(context, parentUri)
+        val existing = children.firstOrNull { it.name.equals(desiredName, ignoreCase = true) }
+
+        var targetName = desiredName
+        var overwriteExisting: SafChild? = null
+        if (existing != null) {
+            when (onConflict(desiredName, isDir)) {
+                FileConflictAction.CANCEL -> {
+                    cancelled.set(true)
+                    return
+                }
+                FileConflictAction.SKIP -> {
+                    skipped.set(true)
+                    return
+                }
+                FileConflictAction.KEEP_BOTH -> {
+                    targetName = FileOps.uniqueName(children.mapTo(HashSet()) { it.name }, desiredName)
+                }
+                FileConflictAction.OVERWRITE -> {
+                    overwriteExisting = existing
+                }
+            }
         }
-        if (ReadAccess.isDirectory(src)) {
-            val dirDoc = parent.createDirectory(targetName)
-            if (dirDoc == null) {
-                errors += src.name
-                return
+
+        if (isDir) {
+            val dirUri: Uri = if (overwriteExisting != null && overwriteExisting.isDirectory) {
+                overwriteExisting.uri
+            } else {
+                if (overwriteExisting != null) {
+                    delete(context, overwriteExisting.uri, parentUri)
+                }
+                createDirUri(context, parentUri, targetName) ?: run {
+                    errors += src.name
+                    return
+                }
             }
             ReadAccess.list(src)?.forEach { child ->
                 if (!cancelled.get()) {
-                    copyLocalNodeToSaf(context, child.file, child.file.name, dirDoc.uri, report, cancelled, errors)
+                    copyLocalNodeToSaf(context, child.file, child.file.name, dirUri, report, cancelled, errors, skipped, onConflict)
                 }
             }
             return
         }
-        val doc = parent.createFile(mimeForName(targetName), targetName)
-        if (doc == null || !writeFile(context, doc.uri, src)) {
+
+        val ok = if (overwriteExisting != null && !overwriteExisting.isDirectory) {
+            overwriteStream(context, parentUri, overwriteExisting.uri, targetName) { out ->
+                ReadAccess.open(src).use { input -> input.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                true
+            }
+        } else {
+            if (overwriteExisting != null) {
+                delete(context, overwriteExisting.uri, parentUri)
+            }
+            val docUri = createFileDocument(context, parentUri, targetName)
+            if (docUri == null) {
+                false
+            } else {
+                runCatching {
+                    val out = openOutput(context, docUri) ?: return@runCatching false
+                    ReadAccess.open(src).use { input -> out.use { input.copyTo(it, FileOps.DEFAULT_BUFFER) } }
+                    true
+                }.getOrDefault(false)
+            }
+        }
+        if (!ok) {
             errors += src.name
         } else {
             report(targetName, 1, 1)
@@ -326,46 +517,94 @@ object SafStore {
         name: String,
         destDir: File,
         report: Reporter,
-        cancelled: AtomicBoolean
-    ): List<String> {
+        cancelled: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.KEEP_BOTH }
+    ): CopyResult {
         val errors = ArrayList<String>()
-        val doc = DocumentFile.fromTreeUri(context, docUri) ?: DocumentFile.fromSingleUri(context, docUri)
-        if (doc == null) {
-            errors += name
-            return errors
-        }
-        val target = FileOps.uniqueChild(destDir, name)
-        copySafDocToLocal(context, doc, target, report, cancelled, errors)
-        return errors
+        val skipped = AtomicBoolean(false)
+        copySafDocToLocal(context, docUri, name, destDir, report, cancelled, errors, skipped, onConflict)
+        return CopyResult(errors, skipped.get())
     }
 
     private fun copySafDocToLocal(
         context: Context,
-        doc: DocumentFile,
-        dest: File,
+        docUri: Uri,
+        desiredName: String,
+        destParentDir: File,
         report: Reporter,
         cancelled: AtomicBoolean,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        skipped: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction
     ) {
         if (cancelled.get()) return
-        if (doc.isDirectory) {
+        val isDir = isDirectory(context, docUri)
+        val candidate = File(destParentDir, desiredName)
+        val dest: File = if (WriteAccess.exists(candidate)) {
+            when (onConflict(desiredName, isDir)) {
+                FileConflictAction.CANCEL -> {
+                    cancelled.set(true)
+                    return
+                }
+                FileConflictAction.SKIP -> {
+                    skipped.set(true)
+                    return
+                }
+                FileConflictAction.KEEP_BOTH -> FileOps.uniqueChild(destParentDir, desiredName)
+                FileConflictAction.OVERWRITE -> {
+                    val destIsDir = ReadAccess.isDirectory(candidate)
+                    if (isDir && !destIsDir) {
+                        WriteAccess.delete(candidate)
+                    } else if (!isDir && destIsDir) {
+                        WriteAccess.deleteRecursively(candidate)
+                    }
+                    candidate
+                }
+            }
+        } else {
+            candidate
+        }
+
+        if (isDir) {
             if (!WriteAccess.mkdirs(dest)) {
-                errors += (doc.name ?: dest.name)
+                errors += desiredName
                 return
             }
-            for (child in doc.listFiles()) {
+            for (child in listChildren(context, docUri)) {
                 if (cancelled.get()) break
-                val childName = child.name ?: continue
-                copySafDocToLocal(context, child, File(dest, childName), report, cancelled, errors)
+                copySafDocToLocal(context, child.uri, child.name, dest, report, cancelled, errors, skipped, onConflict)
             }
             return
         }
         val ok = runCatching {
-            val input = context.contentResolver.openInputStream(doc.uri) ?: return@runCatching false
+            val input = context.contentResolver.openInputStream(toDocumentUri(context, docUri)) ?: return@runCatching false
             input.use { src -> WriteAccess.open(dest).use { out -> src.copyTo(out, FileOps.DEFAULT_BUFFER) } }
             true
         }.getOrDefault(false)
-        if (!ok) errors += (doc.name ?: dest.name) else report(dest.name, 1, 1)
+        if (!ok) errors += desiredName else report(dest.name, 1, 1)
+    }
+
+    fun copySafTreeToLocal(
+        context: Context,
+        docUri: Uri,
+        dest: File,
+        cancelled: AtomicBoolean
+    ): Boolean {
+        if (cancelled.get()) return false
+        if (isDirectory(context, docUri)) {
+            if (!dest.isDirectory && !dest.mkdirs()) return false
+            for (child in listChildren(context, docUri)) {
+                if (cancelled.get()) return false
+                if (!copySafTreeToLocal(context, child.uri, File(dest, child.name), cancelled)) return false
+            }
+            return true
+        }
+        dest.parentFile?.mkdirs()
+        return runCatching {
+            val input = context.contentResolver.openInputStream(toDocumentUri(context, docUri)) ?: return@runCatching false
+            input.use { src -> dest.outputStream().use { out -> src.copyTo(out, FileOps.DEFAULT_BUFFER) } }
+            true
+        }.getOrDefault(false)
     }
 
     fun copySafToSaf(
@@ -374,57 +613,107 @@ object SafStore {
         name: String,
         destParentUri: Uri,
         report: Reporter,
-        cancelled: AtomicBoolean
-    ): List<String> {
+        cancelled: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.KEEP_BOTH }
+    ): CopyResult {
         val errors = ArrayList<String>()
-        val srcDoc = DocumentFile.fromTreeUri(context, srcUri) ?: DocumentFile.fromSingleUri(context, srcUri)
-        if (srcDoc == null) {
-            errors += name
-            return errors
+        val skipped = AtomicBoolean(false)
+        val srcId = docIdOf(context, srcUri)
+        val destId = docIdOf(context, destParentUri)
+        if (srcUri.authority != null && srcUri.authority == destParentUri.authority &&
+            srcId != null && destId != null &&
+            (destId == srcId || destId.startsWith("$srcId/"))
+        ) {
+            errors += "$name: Cannot copy folder into itself"
+            return CopyResult(errors, false)
         }
-        val targetName = FileOps.uniqueName(existingNames(context, destParentUri), name)
-        copySafDocToSaf(context, srcDoc, targetName, destParentUri, report, cancelled, errors)
-        return errors
+        copySafDocToSaf(context, srcUri, name, destParentUri, report, cancelled, errors, skipped, onConflict)
+        return CopyResult(errors, skipped.get())
     }
 
     private fun copySafDocToSaf(
         context: Context,
-        srcDoc: DocumentFile,
-        targetName: String,
+        srcUri: Uri,
+        desiredName: String,
         destParentUri: Uri,
         report: Reporter,
         cancelled: AtomicBoolean,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        skipped: AtomicBoolean,
+        onConflict: (name: String, isDir: Boolean) -> FileConflictAction
     ) {
         if (cancelled.get()) return
-        val destParent = DocumentFile.fromTreeUri(context, destParentUri)
-        if (destParent == null) {
-            errors += targetName
-            return
-        }
-        if (srcDoc.isDirectory) {
-            val newDir = destParent.createDirectory(targetName)
-            if (newDir == null) {
-                errors += targetName
-                return
+        val isDir = isDirectory(context, srcUri)
+        val srcDocUri = toDocumentUri(context, srcUri)
+        val children = listChildren(context, destParentUri)
+        val existing = children.firstOrNull { it.name.equals(desiredName, ignoreCase = true) }
+
+        var targetName = desiredName
+        var overwriteExisting: SafChild? = null
+        if (existing != null) {
+            val isSelf = toDocumentUri(context, existing.uri) == srcDocUri
+            if (isSelf) {
+                targetName = FileOps.uniqueName(children.mapTo(HashSet()) { it.name }, desiredName)
+            } else {
+                when (onConflict(desiredName, isDir)) {
+                    FileConflictAction.CANCEL -> {
+                        cancelled.set(true)
+                        return
+                    }
+                    FileConflictAction.SKIP -> {
+                        skipped.set(true)
+                        return
+                    }
+                    FileConflictAction.KEEP_BOTH -> {
+                        targetName = FileOps.uniqueName(children.mapTo(HashSet()) { it.name }, desiredName)
+                    }
+                    FileConflictAction.OVERWRITE -> {
+                        overwriteExisting = existing
+                    }
+                }
             }
-            for (child in srcDoc.listFiles()) {
+        }
+
+        if (isDir) {
+            val newDirUri: Uri = if (overwriteExisting != null && overwriteExisting.isDirectory) {
+                overwriteExisting.uri
+            } else {
+                if (overwriteExisting != null) {
+                    delete(context, overwriteExisting.uri, destParentUri)
+                }
+                createDirUri(context, destParentUri, targetName) ?: run {
+                    errors += targetName
+                    return
+                }
+            }
+            for (child in listChildren(context, srcUri)) {
                 if (cancelled.get()) break
-                val childName = child.name ?: continue
-                copySafDocToSaf(context, child, childName, newDir.uri, report, cancelled, errors)
+                copySafDocToSaf(context, child.uri, child.name, newDirUri, report, cancelled, errors, skipped, onConflict)
             }
             return
         }
-        val newFile = destParent.createFile(mimeForName(targetName), targetName)
-        val ok = if (newFile == null) {
-            false
-        } else {
-            runCatching {
-                val input = context.contentResolver.openInputStream(srcDoc.uri) ?: return@runCatching false
-                val out = openOutput(context, newFile.uri) ?: return@runCatching false
-                input.use { s -> out.use { o -> s.copyTo(o, FileOps.DEFAULT_BUFFER) } }
+
+        val ok = if (overwriteExisting != null && !overwriteExisting.isDirectory) {
+            overwriteStream(context, destParentUri, overwriteExisting.uri, targetName) { out ->
+                val input = context.contentResolver.openInputStream(srcDocUri) ?: return@overwriteStream false
+                input.use { s -> s.copyTo(out, FileOps.DEFAULT_BUFFER) }
                 true
-            }.getOrDefault(false)
+            }
+        } else {
+            if (overwriteExisting != null) {
+                delete(context, overwriteExisting.uri, destParentUri)
+            }
+            val newFileUri = createFileDocument(context, destParentUri, targetName)
+            if (newFileUri == null) {
+                false
+            } else {
+                runCatching {
+                    val input = context.contentResolver.openInputStream(srcDocUri) ?: return@runCatching false
+                    val out = openOutput(context, newFileUri) ?: return@runCatching false
+                    input.use { s -> out.use { o -> s.copyTo(o, FileOps.DEFAULT_BUFFER) } }
+                    true
+                }.getOrDefault(false)
+            }
         }
         if (!ok) errors += targetName else report(targetName, 1, 1)
     }
@@ -437,14 +726,18 @@ object SafStore {
         cancelled: AtomicBoolean? = null
     ): File? {
         val dir = File(context.cacheDir, "saf").apply { mkdirs() }
-        val existing = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+        val existing = dir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
         if (existing.size >= 10) {
-            existing.drop(9).forEach { it.delete() }
+            existing.drop(9).forEach { it.deleteRecursively() }
         }
-        val safeName = name.replace('/', '_').replace('\\', '_')
-        val target = File(dir, "${System.currentTimeMillis()}-$safeName")
+        val safeName = name.replace('/', '_').replace('\\', '_').ifEmpty { "file" }
+        val slot = File(dir, System.currentTimeMillis().toString()).apply { mkdirs() }
+        val target = File(slot, safeName)
         return runCatching {
-            val input = context.contentResolver.openInputStream(docUri) ?: return null
+            val input = context.contentResolver.openInputStream(toDocumentUri(context, docUri)) ?: run {
+                slot.deleteRecursively()
+                return null
+            }
             val buffer = ByteArray(FileOps.DEFAULT_BUFFER)
             var total = 0L
             var lastReported = 0L
@@ -452,7 +745,7 @@ object SafStore {
                 target.outputStream().use { dst ->
                     while (true) {
                         if (cancelled?.get() == true) {
-                            target.delete()
+                            slot.deleteRecursively()
                             return null
                         }
                         val n = src.read(buffer)
@@ -468,6 +761,6 @@ object SafStore {
                 }
             }
             target.takeIf { it.exists() }
-        }.onFailure { target.delete() }.getOrNull()
+        }.onFailure { slot.deleteRecursively() }.getOrNull()
     }
 }

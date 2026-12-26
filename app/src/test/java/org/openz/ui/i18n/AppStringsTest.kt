@@ -26,4 +26,26 @@ class AppStringsTest {
         assertEquals(AppLanguage.KO, resolveLanguage("ko"))
         assertEquals(AppLanguage.ES, resolveLanguage("es"))
     }
+
+    @Test
+    fun conflictStringsPresentInAllLanguages() {
+        val locales = listOf(
+            AppLanguage.EN,
+            AppLanguage.ID,
+            AppLanguage.JA,
+            AppLanguage.KO,
+            AppLanguage.ES
+        )
+        for (lang in locales) {
+            val s = stringsFor(lang)
+            assertTrue("$lang.overwrite blank", s.overwrite.isNotBlank())
+            assertTrue("$lang.merge blank", s.merge.isNotBlank())
+            assertTrue("$lang.skip blank", s.skip.isNotBlank())
+            assertTrue("$lang.keepBoth blank", s.keepBoth.isNotBlank())
+            assertTrue("$lang.applyToAll blank", s.applyToAll.isNotBlank())
+            assertTrue("$lang.fileExistsTitle blank", s.fileExistsTitle.isNotBlank())
+            assertTrue("$lang.folderExistsTitle blank", s.folderExistsTitle.isNotBlank())
+            assertTrue("$lang.fileExistsMessage blank", s.fileExistsMessage("demo.txt").contains("demo.txt"))
+        }
+    }
 }

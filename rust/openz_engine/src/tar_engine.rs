@@ -1,7 +1,8 @@
 use crate::error::{EngineError, EngineResult};
 use crate::model::{
-    collect_files, display_name, match_selected, normalize_entry_name, safe_resolve, ArchiveFormat,
-    ArchiveNode, CollectedFile, ProgressReporter, DEFAULT_BUFFER, MAX_PROBE,
+    collect_files, display_name, match_selected, normalize_entry_name, resolve_extract_target,
+    safe_resolve, set_mtime, ArchiveFormat, ArchiveNode, CollectedFile, ProgressReporter,
+    TargetResolution, DEFAULT_BUFFER, MAX_PROBE,
 };
 use bzip2::read::BzDecoder;
 use bzip2::write::BzEncoder;
@@ -15,7 +16,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
-use tar::{Archive as TarArchive, Builder as TarBuilder, Header, HeaderMode};
+use tar::{Archive as TarArchive, Builder as TarBuilder, EntryType, Header, HeaderMode};
 use zstd::stream::{read::Decoder as ZstdDecoder, write::Encoder as ZstdEncoder};
 
 fn open_stream_reader(path: &Path, format: ArchiveFormat) -> EngineResult<Box<dyn Read>> {
@@ -39,11 +40,14 @@ fn single_stream_name(path: &Path, format: ArchiveFormat) -> String {
         .and_then(|n| n.to_str())
         .unwrap_or("output");
     let suffix = format!(".{}", format.extension());
-    if name.to_lowercase().ends_with(&suffix) {
-        name[..name.len() - suffix.len()].to_string()
-    } else {
-        format!("{name}.out")
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(&suffix) {
+        let keep = name.len() - suffix.len();
+        if name.is_char_boundary(keep) && keep > 0 {
+            return name[..keep].to_string();
+        }
     }
+    format!("{name}.out")
 }
 
 fn single_stream_size(path: &Path, format: ArchiveFormat) -> i64 {
@@ -65,6 +69,55 @@ fn single_stream_size(path: &Path, format: ArchiveFormat) -> i64 {
         }
     }
     total as i64
+}
+
+fn copy_with_cancel(
+    reader: &mut dyn Read,
+    dest: &Path,
+    buf: &mut [u8],
+    progress: Option<&mut dyn ProgressReporter>,
+) -> io::Result<bool> {
+    let f = File::create(dest)?;
+    let mut writer = BufWriter::with_capacity(DEFAULT_BUFFER, f);
+    let mut progress = progress;
+    loop {
+        if let Some(p) = progress.as_deref_mut() {
+            if p.is_cancelled() {
+                drop(writer);
+                let _ = fs::remove_file(dest);
+                return Ok(false);
+            }
+        }
+        let n = match reader.read(buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(dest);
+                return Err(e);
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        if let Err(e) = writer.write_all(&buf[..n]) {
+            drop(writer);
+            let _ = fs::remove_file(dest);
+            return Err(e);
+        }
+    }
+    if let Err(e) = writer.flush() {
+        drop(writer);
+        let _ = fs::remove_file(dest);
+        return Err(e);
+    }
+    Ok(true)
+}
+
+fn is_supported_regular_entry(entry_type: EntryType) -> bool {
+    matches!(
+        entry_type,
+        EntryType::Regular | EntryType::GNUSparse | EntryType::Continuous
+    )
 }
 
 pub fn list(
@@ -105,13 +158,22 @@ pub fn list(
             Ok(e) => e,
             Err(e) => return Err(EngineError::Io(e)),
         };
-        let full_name = entry
+        let raw_name = entry
             .path()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        progress.on_progress(&full_name, (idx + 1) as i32, 0);
+        let norm = normalize_entry_name(&raw_name);
+        if norm.is_empty() {
+            continue;
+        }
         let header = entry.header();
         let is_directory = header.entry_type().is_dir();
+        let full_name = if is_directory && !norm.ends_with('/') {
+            format!("{norm}/")
+        } else {
+            norm
+        };
+        progress.on_progress(&full_name, (idx + 1) as i32, 0);
         let size = header.size().unwrap_or(0) as i64;
         let modified = header.mtime().map(|s| (s as i64) * 1000).unwrap_or(0);
         nodes.push(ArchiveNode {
@@ -135,20 +197,24 @@ pub fn extract(
 ) -> EngineResult<Vec<String>> {
     fs::create_dir_all(dest_dir)?;
     let mut errors = Vec::new();
+    let mut buf = vec![0u8; DEFAULT_BUFFER];
 
     if format.is_single_stream() {
         let name = single_stream_name(path, format);
         let target = safe_resolve(dest_dir, &name)?;
-        if let Some(parent) = target.parent() {
+        let actual_target = match resolve_extract_target(target, &name, progress) {
+            TargetResolution::Write(p) => p,
+            TargetResolution::Skip | TargetResolution::Cancel => return Ok(errors),
+        };
+        if let Some(parent) = actual_target.parent() {
             let _ = fs::create_dir_all(parent);
         }
         match open_stream_reader(path, format).and_then(|mut r| {
-            let mut w = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(&target)?);
-            io::copy(&mut r, &mut w)?;
-            w.flush()?;
-            Ok(())
+            copy_with_cancel(&mut r, &actual_target, &mut buf, Some(progress))
+                .map_err(EngineError::Io)
         }) {
-            Ok(()) => progress.on_progress(&name, 1, 1),
+            Ok(true) => progress.on_progress(&name, 1, 1),
+            Ok(false) => {}
             Err(e) => errors.push(format!("{name}: {e}")),
         }
         return Ok(errors);
@@ -170,10 +236,18 @@ pub fn extract(
                 break;
             }
         };
-        let name = entry
+        let raw_name = entry
             .path()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
+        let name = normalize_entry_name(&raw_name);
+        if name.is_empty() {
+            continue;
+        }
+        let entry_type = entry.header().entry_type();
+        if !entry_type.is_dir() && !is_supported_regular_entry(entry_type) {
+            continue;
+        }
         done += 1;
         progress.on_progress(&name, done, 0);
 
@@ -184,20 +258,24 @@ pub fn extract(
                 continue;
             }
         };
-        if entry.header().entry_type().is_dir() {
+        if entry_type.is_dir() {
             if let Err(e) = fs::create_dir_all(&target) {
                 errors.push(format!("{name}: {e}"));
             }
         } else {
-            if let Some(parent) = target.parent() {
+            let actual_target = match resolve_extract_target(target, &name, progress) {
+                TargetResolution::Write(p) => p,
+                TargetResolution::Skip => continue,
+                TargetResolution::Cancel => break,
+            };
+            if let Some(parent) = actual_target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            if let Err(e) = File::create(&target).and_then(|f| {
-                let mut w = BufWriter::with_capacity(DEFAULT_BUFFER, f);
-                io::copy(&mut entry, &mut w)?;
-                w.flush()
-            }) {
-                errors.push(format!("{name}: {e}"));
+            let modified = entry.header().mtime().map(|s| (s as i64) * 1000).unwrap_or(0);
+            match copy_with_cancel(&mut entry, &actual_target, &mut buf, Some(progress)) {
+                Ok(true) => set_mtime(&actual_target, modified),
+                Ok(false) => break,
+                Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
     }
@@ -211,6 +289,7 @@ pub fn extract_entry(
     dest: &Path,
 ) -> EngineResult<bool> {
     let wanted = normalize_entry_name(entry_name);
+    let mut buf = vec![0u8; DEFAULT_BUFFER];
     if format.is_single_stream() {
         if single_stream_name(path, format) != wanted {
             return Ok(false);
@@ -219,9 +298,7 @@ pub fn extract_entry(
             fs::create_dir_all(parent)?;
         }
         let mut r = open_stream_reader(path, format)?;
-        let mut w = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(dest)?);
-        io::copy(&mut r, &mut w)?;
-        w.flush()?;
+        copy_with_cancel(&mut r, dest, &mut buf, None)?;
         return Ok(true);
     }
 
@@ -243,9 +320,7 @@ pub fn extract_entry(
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut w = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(dest)?);
-        io::copy(&mut entry, &mut w)?;
-        w.flush()?;
+        copy_with_cancel(&mut entry, dest, &mut buf, None)?;
         return Ok(true);
     }
     Ok(false)
@@ -263,9 +338,35 @@ pub fn extract_selected(
         return Ok(Vec::new());
     }
     fs::create_dir_all(dest_dir)?;
+    let mut errors = Vec::new();
+    let mut buf = vec![0u8; DEFAULT_BUFFER];
+
+    if format.is_single_stream() {
+        let name = single_stream_name(path, format);
+        let Some(rel) = match_selected(&name, inner_base, selected) else {
+            return Ok(errors);
+        };
+        let target = safe_resolve(dest_dir, &rel)?;
+        let actual_target = match resolve_extract_target(target, &rel, progress) {
+            TargetResolution::Write(p) => p,
+            TargetResolution::Skip | TargetResolution::Cancel => return Ok(errors),
+        };
+        if let Some(parent) = actual_target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        match open_stream_reader(path, format).and_then(|mut r| {
+            copy_with_cancel(&mut r, &actual_target, &mut buf, Some(progress))
+                .map_err(EngineError::Io)
+        }) {
+            Ok(true) => progress.on_progress(&rel, 1, 1),
+            Ok(false) => {}
+            Err(e) => errors.push(format!("{rel}: {e}")),
+        }
+        return Ok(errors);
+    }
+
     let reader = open_stream_reader(path, format)?;
     let mut archive = TarArchive::new(reader);
-    let mut errors = Vec::new();
     let mut done = 0i32;
 
     for item in archive.entries().map_err(EngineError::Io)? {
@@ -283,6 +384,10 @@ pub fn extract_selected(
             .path()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
+        let entry_type = entry.header().entry_type();
+        if !entry_type.is_dir() && !is_supported_regular_entry(entry_type) {
+            continue;
+        }
         let Some(rel) = match_selected(&raw_name, inner_base, selected) else {
             continue;
         };
@@ -296,18 +401,22 @@ pub fn extract_selected(
                 continue;
             }
         };
-        if entry.header().entry_type().is_dir() {
+        if entry_type.is_dir() {
             let _ = fs::create_dir_all(&target);
         } else {
-            if let Some(parent) = target.parent() {
+            let actual_target = match resolve_extract_target(target, &rel, progress) {
+                TargetResolution::Write(p) => p,
+                TargetResolution::Skip => continue,
+                TargetResolution::Cancel => break,
+            };
+            if let Some(parent) = actual_target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            if let Err(e) = File::create(&target).and_then(|f| {
-                let mut w = BufWriter::with_capacity(DEFAULT_BUFFER, f);
-                io::copy(&mut entry, &mut w)?;
-                w.flush()
-            }) {
-                errors.push(format!("{rel}: {e}"));
+            let modified = entry.header().mtime().map(|s| (s as i64) * 1000).unwrap_or(0);
+            match copy_with_cancel(&mut entry, &actual_target, &mut buf, Some(progress)) {
+                Ok(true) => set_mtime(&actual_target, modified),
+                Ok(false) => break,
+                Err(e) => errors.push(format!("{rel}: {e}")),
             }
         }
     }
@@ -318,6 +427,7 @@ pub fn create(
     sources: &[(PathBuf, String)],
     dest: &Path,
     format: ArchiveFormat,
+    level: i32,
     progress: &mut dyn ProgressReporter,
 ) -> EngineResult<()> {
     if sources.is_empty() {
@@ -326,6 +436,11 @@ pub fn create(
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
+
+    let gz_level = GzCompression::new(level.clamp(0, 9) as u32);
+    let bz_level = BzCompression::new(level.clamp(1, 9) as u32);
+    let xz_level = level.clamp(0, 9) as u32;
+    let zstd_level = level.clamp(1, 9);
 
     if format.is_single_stream() {
         let (src_path, src_name) = &sources[0];
@@ -340,23 +455,23 @@ pub fn create(
         let raw = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(dest)?);
         match format {
             ArchiveFormat::Gzip => {
-                let mut enc = GzEncoder::new(raw, GzCompression::default());
+                let mut enc = GzEncoder::new(raw, gz_level);
                 io::copy(&mut input, &mut enc)?;
                 enc.finish()?;
             }
             ArchiveFormat::Bzip2 => {
-                let mut enc = BzEncoder::new(raw, BzCompression::default());
+                let mut enc = BzEncoder::new(raw, bz_level);
                 io::copy(&mut input, &mut enc)?;
                 enc.finish()?;
             }
             ArchiveFormat::Xz => {
-                let mut enc = XzWriter::new(raw, XzOptions::with_preset(6))
+                let mut enc = XzWriter::new(raw, XzOptions::with_preset(xz_level))
                     .map_err(|e| EngineError::Other(e.to_string()))?;
                 io::copy(&mut input, &mut enc)?;
                 enc.finish()?;
             }
             ArchiveFormat::Zstd => {
-                let mut enc = ZstdEncoder::new(raw, 3).map_err(EngineError::Io)?;
+                let mut enc = ZstdEncoder::new(raw, zstd_level).map_err(EngineError::Io)?;
                 io::copy(&mut input, &mut enc)?;
                 enc.finish()?;
             }
@@ -387,8 +502,8 @@ pub fn create(
     let raw = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(dest)?);
     match format {
         ArchiveFormat::TarGz => {
-            let mut enc = write_tar_entries(
-                GzEncoder::new(raw, GzCompression::default()),
+            let enc = write_tar_entries(
+                GzEncoder::new(raw, gz_level),
                 &files,
                 total_bytes,
                 progress,
@@ -396,8 +511,8 @@ pub fn create(
             enc.finish()?.flush()?;
         }
         ArchiveFormat::TarBz2 => {
-            let mut enc = write_tar_entries(
-                BzEncoder::new(raw, BzCompression::default()),
+            let enc = write_tar_entries(
+                BzEncoder::new(raw, bz_level),
                 &files,
                 total_bytes,
                 progress,
@@ -405,8 +520,8 @@ pub fn create(
             enc.finish()?.flush()?;
         }
         ArchiveFormat::TarXz => {
-            let mut enc = write_tar_entries(
-                XzWriter::new(raw, XzOptions::with_preset(6))
+            let enc = write_tar_entries(
+                XzWriter::new(raw, XzOptions::with_preset(xz_level))
                     .map_err(|e| EngineError::Other(e.to_string()))?,
                 &files,
                 total_bytes,
@@ -415,8 +530,8 @@ pub fn create(
             enc.finish()?.flush()?;
         }
         ArchiveFormat::TarZst => {
-            let mut enc = write_tar_entries(
-                ZstdEncoder::new(raw, 3).map_err(EngineError::Io)?,
+            let enc = write_tar_entries(
+                ZstdEncoder::new(raw, zstd_level).map_err(EngineError::Io)?,
                 &files,
                 total_bytes,
                 progress,
@@ -424,7 +539,7 @@ pub fn create(
             enc.finish()?.flush()?;
         }
         ArchiveFormat::TarLz4 => {
-            let mut enc = write_tar_entries(Lz4Encoder::new(raw), &files, total_bytes, progress)?;
+            let enc = write_tar_entries(Lz4Encoder::new(raw), &files, total_bytes, progress)?;
             enc.finish()
                 .map_err(|e| EngineError::Other(e.to_string()))?
                 .flush()?;

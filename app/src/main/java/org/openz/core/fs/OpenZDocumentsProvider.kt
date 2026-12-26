@@ -88,7 +88,7 @@ class OpenZDocumentsProvider : DocumentsProvider() {
     }
 
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
-        documentId.startsWith(parentDocumentId)
+        documentId == parentDocumentId || documentId.startsWith(parentDocumentId.trimEnd('/') + "/")
 
     private fun includeFile(result: MatrixCursor, file: File) {
         if (!file.exists()) throw FileNotFoundException(file.absolutePath)

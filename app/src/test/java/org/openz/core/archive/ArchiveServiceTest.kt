@@ -335,4 +335,263 @@ class ArchiveServiceTest {
             root.deleteRecursively()
         }
     }
+
+    private fun withTempDir(block: (File) -> Unit) {
+        val root = Files.createTempDirectory("openz-test").toFile()
+        try {
+            block(root)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyOrMoveConflictOverwriteFile() = withTempDir { root ->
+        val src = File(root, "src").apply { mkdirs() }
+        val dst = File(root, "dst").apply { mkdirs() }
+        val srcFile = File(src, "a.txt").apply { writeText("new") }
+        File(dst, "a.txt").writeText("old")
+
+        val errors = FileOps.copyOrMove(
+            sources = listOf(srcFile),
+            targetDir = dst,
+            move = false,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.OVERWRITE }
+        )
+
+        assertTrue(errors.isEmpty())
+        assertEquals("new", File(dst, "a.txt").readText())
+    }
+
+    @Test
+    fun copyOrMoveConflictFolderMerge() = withTempDir { root ->
+        val src = File(root, "src/sub").apply { mkdirs() }
+        val dst = File(root, "dst").apply { mkdirs() }
+        File(src, "a.txt").writeText("new-a")
+        File(src, "b.txt").writeText("new-b")
+        val existingSub = File(dst, "sub").apply { mkdirs() }
+        File(existingSub, "a.txt").writeText("old-a")
+        File(existingSub, "keep.txt").writeText("stay")
+
+        val errors = FileOps.copyOrMove(
+            sources = listOf(src),
+            targetDir = dst,
+            move = false,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.OVERWRITE }
+        )
+
+        assertTrue(errors.isEmpty())
+        assertEquals("new-a", File(existingSub, "a.txt").readText())
+        assertEquals("new-b", File(existingSub, "b.txt").readText())
+        assertEquals("stay", File(existingSub, "keep.txt").readText())
+    }
+
+    @Test
+    fun copyOrMoveConflictSkipKeepBothCancel() = withTempDir { root ->
+        val src = File(root, "src").apply { mkdirs() }
+        val dst = File(root, "dst").apply { mkdirs() }
+        val srcFile = File(src, "item.txt").apply { writeText("incoming") }
+        File(dst, "item.txt").writeText("existing")
+
+        val skipErrors = FileOps.copyOrMove(
+            sources = listOf(srcFile),
+            targetDir = dst,
+            move = true,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.SKIP }
+        )
+        assertTrue(skipErrors.isEmpty())
+        assertEquals("existing", File(dst, "item.txt").readText())
+        assertTrue(srcFile.exists())
+
+        val keepErrors = FileOps.copyOrMove(
+            sources = listOf(srcFile),
+            targetDir = dst,
+            move = false,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.KEEP_BOTH }
+        )
+        assertTrue(keepErrors.isEmpty())
+        assertEquals("existing", File(dst, "item.txt").readText())
+        assertEquals("incoming", File(dst, "item (1).txt").readText())
+
+        val cancelled = AtomicBoolean(false)
+        val cancelErrors = FileOps.copyOrMove(
+            sources = listOf(srcFile),
+            targetDir = dst,
+            move = true,
+            report = { _, _, _ -> },
+            cancelled = cancelled,
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.CANCEL }
+        )
+        assertTrue(cancelErrors.isEmpty())
+        assertTrue(cancelled.get())
+        assertTrue(srcFile.exists())
+        assertEquals("existing", File(dst, "item.txt").readText())
+    }
+
+    @Test
+    fun moveNonEmptyDirectoryDeletesSource() = withTempDir { root ->
+        val srcParent = File(root, "from").apply { mkdirs() }
+        val srcDir = File(srcParent, "folder").apply { mkdirs() }
+        File(srcDir, "nested").mkdirs()
+        File(srcDir, "nested/data.txt").writeText("payload")
+        val dst = File(root, "to").apply { mkdirs() }
+
+        val errors = FileOps.copyOrMove(
+            sources = listOf(srcDir),
+            targetDir = dst,
+            move = true,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false)
+        )
+
+        assertTrue(errors.isEmpty())
+        assertFalse(srcDir.exists())
+        assertEquals("payload", File(dst, "folder/nested/data.txt").readText())
+    }
+
+    @Test
+    fun extractConflictActionsWork() = withTempDir { root ->
+        val src = File(root, "doc.txt").apply { writeText("from-zip") }
+        val zipFile = File(root, "test.zip")
+        ArchiveService.create(
+            sources = listOf(src),
+            dest = zipFile,
+            format = ArchiveFormat.ZIP,
+            password = null,
+            level = 5,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false)
+        )
+
+        val dest = File(root, "out").apply { mkdirs() }
+        val existing = File(dest, "doc.txt").apply { writeText("original") }
+
+        val skipErrs = ArchiveService.extract(
+            zipFile, ArchiveFormat.ZIP, null, dest, { _, _, _ -> }, AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.SKIP }
+        )
+        assertTrue(skipErrs.isEmpty())
+        assertEquals("original", existing.readText())
+
+        val keepErrs = ArchiveService.extract(
+            zipFile, ArchiveFormat.ZIP, null, dest, { _, _, _ -> }, AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.KEEP_BOTH }
+        )
+        assertTrue(keepErrs.isEmpty())
+        assertEquals("original", existing.readText())
+        assertEquals("from-zip", File(dest, "doc (1).txt").readText())
+
+        val owErrs = ArchiveService.extract(
+            zipFile, ArchiveFormat.ZIP, null, dest, { _, _, _ -> }, AtomicBoolean(false),
+            onConflict = { _, _ -> org.openz.core.fs.FileConflictAction.OVERWRITE }
+        )
+        assertTrue(owErrs.isEmpty())
+        assertEquals("from-zip", existing.readText())
+    }
+
+    @Test
+    fun deleteZipDirectoryRemovesChildren() = withTempDir { root ->
+        val dir = File(root, "dir").apply { mkdirs() }
+        File(dir, "a.txt").writeText("a")
+        File(dir, "sub").mkdirs()
+        File(dir, "sub/b.txt").writeText("b")
+        val keep = File(root, "keep.txt").apply { writeText("k") }
+        val zipFile = File(root, "tree.zip")
+
+        ArchiveService.create(
+            sources = listOf(dir, keep),
+            dest = zipFile,
+            format = ArchiveFormat.ZIP,
+            password = null,
+            level = 5,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false)
+        )
+
+        ArchiveService.deleteZipEntries(zipFile, listOf("dir/"), null)
+        val nodes = ArchiveService.open(zipFile, ArchiveFormat.ZIP, null, { _, _, _ -> }, AtomicBoolean(false))
+        assertEquals(listOf("keep.txt"), nodes.map { it.fullName })
+    }
+
+    @Test
+    fun multiFileSevenZipExtractEntryAndSelectedPlainAndEncrypted() = withTempDir { root ->
+        val f1 = File(root, "one.txt").apply { writeText("first-content") }
+        val f2 = File(root, "two.txt").apply { writeText("second-content") }
+        val f3 = File(root, "three.txt").apply { writeText("third-content") }
+        val plain7z = File(root, "plain.7z")
+        val enc7z = File(root, "enc.7z")
+
+        ArchiveService.create(
+            sources = listOf(f1, f2, f3),
+            dest = plain7z,
+            format = ArchiveFormat.SEVEN_ZIP,
+            password = null,
+            level = 5,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false)
+        )
+        ArchiveService.create(
+            sources = listOf(f1, f2, f3),
+            dest = enc7z,
+            format = ArchiveFormat.SEVEN_ZIP,
+            password = "pass",
+            level = 5,
+            report = { _, _, _ -> },
+            cancelled = AtomicBoolean(false)
+        )
+
+        val singleOut = File(root, "single.txt")
+        assertTrue(ArchiveService.extractEntry(plain7z, ArchiveFormat.SEVEN_ZIP, null, "two.txt", singleOut))
+        assertEquals("second-content", singleOut.readText())
+
+        val selOut = File(root, "sel").apply { mkdirs() }
+        val selErrs = ArchiveService.extractSelected(
+            plain7z, ArchiveFormat.SEVEN_ZIP, null, "",
+            listOf("three.txt" to false), selOut, { _, _, _ -> }, AtomicBoolean(false)
+        )
+        assertTrue(selErrs.isEmpty())
+        assertEquals("third-content", File(selOut, "three.txt").readText())
+        assertFalse(File(selOut, "one.txt").exists())
+
+        assertTrue(ArchiveService.isEncrypted(enc7z, ArchiveFormat.SEVEN_ZIP))
+        var sawRequired = false
+        try {
+            ArchiveService.extractEntry(enc7z, ArchiveFormat.SEVEN_ZIP, null, "two.txt", singleOut)
+        } catch (_: PasswordRequiredException) {
+            sawRequired = true
+        }
+        assertTrue("Expected PasswordRequiredException", sawRequired)
+
+        var sawWrong = false
+        try {
+            ArchiveService.extractEntry(enc7z, ArchiveFormat.SEVEN_ZIP, "wrong", "two.txt", singleOut)
+        } catch (_: WrongPasswordException) {
+            sawWrong = true
+        }
+        assertTrue("Expected WrongPasswordException", sawWrong)
+
+        assertTrue(ArchiveService.extractEntry(enc7z, ArchiveFormat.SEVEN_ZIP, "pass", "two.txt", singleOut))
+        assertEquals("second-content", singleOut.readText())
+    }
+
+    @Test
+    fun detectByMagicHandlesZipDataDescriptorAndTarUstar() = withTempDir { root ->
+        val zipMagic = File(root, "noext_zip")
+        zipMagic.writeBytes(byteArrayOf(0x50, 0x4B, 0x07, 0x08, 0x00, 0x00, 0x00, 0x00))
+        assertEquals(ArchiveFormat.ZIP, ArchiveFormat.detectByMagic(zipMagic))
+
+        val tarHeader = ByteArray(265)
+        "ustar".toByteArray(Charsets.US_ASCII).copyInto(tarHeader, destinationOffset = 257)
+        val tarMagic = File(root, "noext_tar")
+        tarMagic.writeBytes(tarHeader)
+        assertEquals(ArchiveFormat.TAR, ArchiveFormat.detectByMagic(tarMagic))
+    }
 }

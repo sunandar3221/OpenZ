@@ -2,11 +2,11 @@ use crate::error::{
     is_corrupt_or_decompress_text, is_password_error_text, EngineError, EngineResult,
 };
 use crate::model::{
-    collect_files, display_name, match_selected, normalize_entry_name, safe_resolve, set_mtime,
-    ArchiveNode, ProgressReporter, DEFAULT_BUFFER,
+    collect_files, display_name, match_selected, normalize_entry_name, resolve_extract_target,
+    safe_resolve, set_mtime, ArchiveNode, ProgressReporter, TargetResolution, DEFAULT_BUFFER,
 };
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 use zip::result::ZipError;
@@ -51,6 +51,27 @@ fn map_zip_error(err: ZipError, password: Option<&str>, entry_encrypted: bool) -
                 EngineError::Other(msg.to_string())
             }
         }
+        ZipError::Io(io_err) => {
+            let msg = io_err.to_string();
+            if is_password_error_text(&msg) {
+                if has_pw {
+                    EngineError::WrongPassword
+                } else {
+                    EngineError::PasswordRequired
+                }
+            } else if entry_encrypted
+                && (matches!(io_err.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof)
+                    || (has_pw && is_corrupt_or_decompress_text(&msg)))
+            {
+                if has_pw {
+                    EngineError::WrongPassword
+                } else {
+                    EngineError::PasswordRequired
+                }
+            } else {
+                EngineError::Io(io_err)
+            }
+        }
         other => {
             let msg = other.to_string();
             if is_password_error_text(&msg) {
@@ -59,7 +80,7 @@ fn map_zip_error(err: ZipError, password: Option<&str>, entry_encrypted: bool) -
                 } else {
                     EngineError::PasswordRequired
                 }
-            } else if has_pw && (entry_encrypted || is_corrupt_or_decompress_text(&msg)) {
+            } else if has_pw && entry_encrypted && is_corrupt_or_decompress_text(&msg) {
                 EngineError::WrongPassword
             } else {
                 EngineError::Other(msg)
@@ -95,7 +116,7 @@ pub fn list(path: &Path) -> EngineResult<Vec<ArchiveNode>> {
             .by_index_raw(i)
             .map_err(|e| map_zip_error(e, None, false))?;
         let full_name = entry.name().to_string();
-        let is_directory = entry.is_dir();
+        let is_directory = entry.is_dir() || full_name.ends_with('/') || full_name.ends_with('\\');
         nodes.push(ArchiveNode {
             name: display_name(&full_name),
             full_name,
@@ -115,7 +136,6 @@ pub fn extract(
     dest_dir: &Path,
     progress: &mut dyn ProgressReporter,
 ) -> EngineResult<Vec<String>> {
-    fs::create_dir_all(dest_dir)?;
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(BufReader::new(file))
         .map_err(|e| map_zip_error(e, password, false))?;
@@ -123,23 +143,37 @@ pub fn extract(
     let pw = password.filter(|s| !s.is_empty());
     let mut total_bytes: u64 = 0;
     let mut any_encrypted = false;
+    let mut first_enc_idx: Option<usize> = None;
     let len = archive.len();
     for i in 0..len {
         let entry = archive
             .by_index_raw(i)
             .map_err(|e| map_zip_error(e, pw, false))?;
+        let name = entry.name();
+        let is_dir = entry.is_dir() || name.ends_with('/') || name.ends_with('\\');
         total_bytes = total_bytes.saturating_add(entry.size());
-        if entry.encrypted() {
+        if !is_dir && entry.encrypted() {
             any_encrypted = true;
+            if first_enc_idx.is_none() {
+                first_enc_idx = Some(i);
+            }
         }
     }
     if any_encrypted && pw.is_none() {
         return Err(EngineError::PasswordRequired);
     }
+    if let (Some(idx), Some(p)) = (first_enc_idx, pw) {
+        let _probe = archive
+            .by_index_decrypt(idx, p.as_bytes())
+            .map_err(|e| map_zip_error(e, pw, true))?;
+    }
+
+    fs::create_dir_all(dest_dir)?;
     let total_bytes = total_bytes.max(1);
     let mut done_bytes: u64 = 0;
     let mut errors = Vec::new();
     let mut buf = vec![0u8; DEFAULT_BUFFER];
+    let mut last_pct: i32 = -1;
 
     if len == 0 {
         progress.on_progress("", 100, 100);
@@ -149,19 +183,25 @@ pub fn extract(
         if progress.is_cancelled() {
             break;
         }
-        let (name, is_dir, encrypted, modified) = {
+        let (name, is_dir, encrypted, modified, entry_size) = {
             let entry = archive
                 .by_index_raw(i)
                 .map_err(|e| map_zip_error(e, pw, false))?;
+            let n = entry.name().to_string();
+            let dir = entry.is_dir() || n.ends_with('/') || n.ends_with('\\');
             (
-                entry.name().to_string(),
-                entry.is_dir(),
+                n,
+                dir,
                 entry.encrypted(),
                 zip_dt_to_millis(entry.last_modified()),
+                entry.size(),
             )
         };
         let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
-        progress.on_progress(&name, pct, 100);
+        if pct != last_pct {
+            last_pct = pct;
+            progress.on_progress(&name, pct, 100);
+        }
 
         let target = match safe_resolve(dest_dir, &name) {
             Ok(p) => p,
@@ -178,10 +218,20 @@ pub fn extract(
             continue;
         }
 
-        if let Some(parent) = target.parent() {
+        let actual_target = match resolve_extract_target(target, &name, progress) {
+            TargetResolution::Write(p) => p,
+            TargetResolution::Skip => {
+                done_bytes = done_bytes.saturating_add(entry_size);
+                continue;
+            }
+            TargetResolution::Cancel => break,
+        };
+
+        if let Some(parent) = actual_target.parent() {
             let _ = fs::create_dir_all(parent);
         }
 
+        let mut cancelled_mid_file = false;
         let res: EngineResult<()> = (|| {
             let mut zentry = if let Some(p) = pw {
                 archive
@@ -192,10 +242,13 @@ pub fn extract(
                     .by_index(i)
                     .map_err(|e| map_zip_error(e, None, encrypted))?
             };
-            let out_file = File::create(&target)?;
+            let out_file = File::create(&actual_target)?;
             let mut writer = BufWriter::with_capacity(DEFAULT_BUFFER, out_file);
-            let mut last_pct: i32 = -1;
             loop {
+                if progress.is_cancelled() {
+                    cancelled_mid_file = true;
+                    break;
+                }
                 let n = zentry
                     .read(&mut buf)
                     .map_err(|e| map_zip_error(ZipError::Io(e), pw, encrypted))?;
@@ -210,26 +263,36 @@ pub fn extract(
                     progress.on_progress(&name, pct, 100);
                 }
             }
-            writer.flush()?;
+            if !cancelled_mid_file {
+                writer.flush()?;
+            }
             Ok(())
         })();
 
+        if cancelled_mid_file {
+            let _ = fs::remove_file(&actual_target);
+            break;
+        }
+
         match res {
-            Ok(()) => set_mtime(&target, modified),
+            Ok(()) => set_mtime(&actual_target, modified),
             Err(EngineError::PasswordRequired) => {
-                let _ = fs::remove_file(&target);
+                let _ = fs::remove_file(&actual_target);
                 return Err(EngineError::PasswordRequired);
             }
             Err(EngineError::WrongPassword) => {
-                let _ = fs::remove_file(&target);
+                let _ = fs::remove_file(&actual_target);
                 return Err(EngineError::WrongPassword);
             }
             Err(e) => {
+                let _ = fs::remove_file(&actual_target);
                 errors.push(format!("{name}: {e}"));
             }
         }
     }
-    progress.on_progress("", 100, 100);
+    if !progress.is_cancelled() {
+        progress.on_progress("", 100, 100);
+    }
     Ok(errors)
 }
 
@@ -250,8 +313,10 @@ pub fn extract_entry(
         let entry = archive
             .by_index_raw(i)
             .map_err(|e| map_zip_error(e, pw, false))?;
-        if normalize_entry_name(entry.name()) == wanted {
-            found = Some((i, entry.is_dir(), entry.encrypted()));
+        let name = entry.name();
+        let is_dir = entry.is_dir() || name.ends_with('/') || name.ends_with('\\');
+        if normalize_entry_name(name) == wanted {
+            found = Some((i, is_dir, entry.encrypted()));
             break;
         }
     }
@@ -313,7 +378,6 @@ pub fn extract_selected(
     if selected.is_empty() {
         return Ok(Vec::new());
     }
-    fs::create_dir_all(dest_dir)?;
     let pw = password.filter(|s| !s.is_empty());
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(BufReader::new(file))
@@ -321,27 +385,48 @@ pub fn extract_selected(
 
     let mut matched = Vec::new();
     let mut total_bytes: u64 = 0;
+    let mut first_enc_idx: Option<usize> = None;
     for i in 0..archive.len() {
         let entry = archive
             .by_index_raw(i)
             .map_err(|e| map_zip_error(e, pw, false))?;
-        if let Some(rel) = match_selected(entry.name(), inner_base, selected) {
+        let name = entry.name();
+        let is_dir = entry.is_dir() || name.ends_with('/') || name.ends_with('\\');
+        if let Some(rel) = match_selected(name, inner_base, selected) {
             total_bytes = total_bytes.saturating_add(entry.size());
-            matched.push((i, rel, entry.is_dir(), entry.encrypted()));
+            let enc = entry.encrypted();
+            if !is_dir && enc && first_enc_idx.is_none() {
+                first_enc_idx = Some(i);
+            }
+            matched.push((i, rel, is_dir, enc, entry.size()));
         }
     }
 
+    if first_enc_idx.is_some() && pw.is_none() {
+        return Err(EngineError::PasswordRequired);
+    }
+    if let (Some(idx), Some(p)) = (first_enc_idx, pw) {
+        let _probe = archive
+            .by_index_decrypt(idx, p.as_bytes())
+            .map_err(|e| map_zip_error(e, pw, true))?;
+    }
+
+    fs::create_dir_all(dest_dir)?;
     let total_bytes = total_bytes.max(1);
     let mut done_bytes: u64 = 0;
     let mut errors = Vec::new();
     let mut buf = vec![0u8; DEFAULT_BUFFER];
+    let mut last_pct: i32 = -1;
 
-    for (idx, rel, is_dir, encrypted) in matched {
+    for (idx, rel, is_dir, encrypted, entry_size) in matched {
         if progress.is_cancelled() {
             break;
         }
         let pct = ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as i32;
-        progress.on_progress(&rel, pct, 100);
+        if pct != last_pct {
+            last_pct = pct;
+            progress.on_progress(&rel, pct, 100);
+        }
 
         let target = match safe_resolve(dest_dir, &rel) {
             Ok(p) => p,
@@ -354,13 +439,21 @@ pub fn extract_selected(
             let _ = fs::create_dir_all(&target);
             continue;
         }
-        if encrypted && pw.is_none() {
-            return Err(EngineError::PasswordRequired);
-        }
-        if let Some(parent) = target.parent() {
+
+        let actual_target = match resolve_extract_target(target, &rel, progress) {
+            TargetResolution::Write(p) => p,
+            TargetResolution::Skip => {
+                done_bytes = done_bytes.saturating_add(entry_size);
+                continue;
+            }
+            TargetResolution::Cancel => break,
+        };
+
+        if let Some(parent) = actual_target.parent() {
             let _ = fs::create_dir_all(parent);
         }
 
+        let mut cancelled_mid_file = false;
         let res: EngineResult<()> = (|| {
             let mut zentry = if let Some(p) = pw {
                 archive
@@ -371,9 +464,12 @@ pub fn extract_selected(
                     .by_index(idx)
                     .map_err(|e| map_zip_error(e, None, encrypted))?
             };
-            let mut writer = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(&target)?);
-            let mut last_pct: i32 = -1;
+            let mut writer = BufWriter::with_capacity(DEFAULT_BUFFER, File::create(&actual_target)?);
             loop {
+                if progress.is_cancelled() {
+                    cancelled_mid_file = true;
+                    break;
+                }
                 let n = zentry
                     .read(&mut buf)
                     .map_err(|e| map_zip_error(ZipError::Io(e), pw, encrypted))?;
@@ -388,22 +484,29 @@ pub fn extract_selected(
                     progress.on_progress(&rel, pct, 100);
                 }
             }
-            writer.flush()?;
+            if !cancelled_mid_file {
+                writer.flush()?;
+            }
             Ok(())
         })();
+
+        if cancelled_mid_file {
+            let _ = fs::remove_file(&actual_target);
+            break;
+        }
 
         match res {
             Ok(()) => {}
             Err(EngineError::PasswordRequired) => {
-                let _ = fs::remove_file(&target);
+                let _ = fs::remove_file(&actual_target);
                 return Err(EngineError::PasswordRequired);
             }
             Err(EngineError::WrongPassword) => {
-                let _ = fs::remove_file(&target);
+                let _ = fs::remove_file(&actual_target);
                 return Err(EngineError::WrongPassword);
             }
             Err(e) => {
-                let _ = fs::remove_file(&target);
+                let _ = fs::remove_file(&actual_target);
                 errors.push(format!("{rel}: {e}"));
             }
         }
@@ -519,7 +622,11 @@ pub fn create(
     Ok(())
 }
 
-fn rewrite_zip<F>(archive_path: &Path, skip_names: &[String], add_fn: F) -> EngineResult<()>
+fn rewrite_zip<F>(
+    archive_path: &Path,
+    skip_targets: &[(String, bool)],
+    add_fn: F,
+) -> EngineResult<()>
 where
     F: FnOnce(&mut ZipWriter<BufWriter<File>>) -> EngineResult<()>,
 {
@@ -546,7 +653,14 @@ where
                 .by_index_raw(i)
                 .map_err(|e| map_zip_error(e, None, false))?;
             let norm = normalize_entry_name(entry.name());
-            if skip_names.iter().any(|s| s == &norm) {
+            let should_skip = skip_targets.iter().any(|(target, is_dir)| {
+                if *is_dir {
+                    norm == *target || norm.starts_with(&format!("{target}/"))
+                } else {
+                    norm == *target
+                }
+            });
+            if should_skip {
                 continue;
             }
             writer
@@ -579,7 +693,18 @@ pub fn update_entry(
 }
 
 pub fn delete_entries(archive_path: &Path, entry_paths: &[String]) -> EngineResult<()> {
-    let skip: Vec<String> = entry_paths.iter().map(|s| normalize_entry_name(s)).collect();
+    let skip: Vec<(String, bool)> = entry_paths
+        .iter()
+        .filter_map(|s| {
+            let is_dir = s.ends_with('/') || s.ends_with('\\');
+            let norm = normalize_entry_name(s);
+            if norm.is_empty() {
+                None
+            } else {
+                Some((norm, is_dir))
+            }
+        })
+        .collect();
     rewrite_zip(archive_path, &skip, |_writer| Ok(()))
 }
 
@@ -591,7 +716,7 @@ pub fn add_file(
     level: i32,
 ) -> EngineResult<()> {
     let norm = normalize_entry_name(entry_path);
-    let skip = vec![norm.clone()];
+    let skip = vec![(norm.clone(), false)];
     rewrite_zip(archive_path, &skip, |writer| {
         let opts = make_options(password, level, 0);
         writer

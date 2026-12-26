@@ -1,13 +1,12 @@
-use crate::error::{
-    is_corrupt_or_decompress_text, is_password_error_text, EngineError, EngineResult,
-};
+use crate::error::{EngineError, EngineResult};
 use crate::model::{
-    display_name, match_selected, normalize_entry_name, safe_resolve, ArchiveNode,
-    ProgressReporter,
+    display_name, match_selected, normalize_entry_name, resolve_extract_target, safe_resolve,
+    ArchiveNode, ProgressReporter, TargetResolution,
 };
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+use unrar::error::{Code, UnrarError, When};
 use unrar::Archive;
 
 const RAR5_MAGIC: [u8; 8] = [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00];
@@ -20,25 +19,60 @@ pub fn is_rar5(path: &Path) -> bool {
     matches!(file.read_exact(&mut buf), Ok(())) && buf == RAR5_MAGIC
 }
 
-fn map_rar_error(msg: &str, password: Option<&str>) -> EngineError {
+fn map_unrar_error(err: &UnrarError, password: Option<&str>, encrypted_context: bool) -> EngineError {
     let has_pw = password.map(|s| !s.is_empty()).unwrap_or(false);
-    if is_password_error_text(msg) {
-        if has_pw {
-            EngineError::WrongPassword
-        } else {
-            EngineError::PasswordRequired
+    match err.code {
+        Code::MissingPassword => {
+            if has_pw {
+                EngineError::WrongPassword
+            } else {
+                EngineError::PasswordRequired
+            }
         }
-    } else if has_pw && is_corrupt_or_decompress_text(msg) {
-        EngineError::WrongPassword
-    } else {
-        EngineError::Other(msg.to_string())
+        Code::BadPassword => {
+            if has_pw {
+                EngineError::WrongPassword
+            } else {
+                EngineError::PasswordRequired
+            }
+        }
+        Code::BadData => {
+            if encrypted_context {
+                if has_pw {
+                    EngineError::WrongPassword
+                } else {
+                    EngineError::PasswordRequired
+                }
+            } else if has_pw && matches!(err.when, When::Read | When::Process) {
+                EngineError::WrongPassword
+            } else {
+                EngineError::Other(err.to_string())
+            }
+        }
+        _ => EngineError::Other(err.to_string()),
     }
 }
 
+fn make_archive<'a>(path: &'a Path, pw_opt: Option<&'a str>) -> EngineResult<Archive<'a>> {
+    if pw_opt.is_some_and(|p| p.contains('\0')) {
+        return Err(EngineError::WrongPassword);
+    }
+    Ok(match pw_opt {
+        Some(pw) => Archive::with_password(path, pw),
+        None => Archive::new(path),
+    })
+}
+
 pub fn is_encrypted(path: &Path) -> bool {
-    let Ok(archive) = Archive::new(path).open_for_listing() else {
-        return true;
+    let archive = match Archive::new(path).open_for_listing() {
+        Ok(a) => a,
+        Err(e) => {
+            return matches!(e.code, Code::MissingPassword | Code::BadPassword);
+        }
     };
+    if archive.has_encrypted_headers() {
+        return true;
+    }
     for entry in archive {
         match entry {
             Ok(h) => {
@@ -47,7 +81,7 @@ pub fn is_encrypted(path: &Path) -> bool {
                 }
             }
             Err(e) => {
-                if is_password_error_text(&e.to_string()) {
+                if matches!(e.code, Code::MissingPassword | Code::BadPassword) {
                     return true;
                 }
             }
@@ -58,17 +92,15 @@ pub fn is_encrypted(path: &Path) -> bool {
 
 pub fn list(path: &Path, password: Option<&str>) -> EngineResult<Vec<ArchiveNode>> {
     let pw_opt = password.filter(|s| !s.is_empty());
-    let archive = match pw_opt {
-        Some(pw) => Archive::with_password(path, pw),
-        None => Archive::new(path),
-    };
+    let archive = make_archive(path, pw_opt)?;
     let open = archive
         .open_for_listing()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+        .map_err(|e| map_unrar_error(&e, pw_opt, pw_opt.is_some()))?;
+    let header_enc = open.has_encrypted_headers();
 
     let mut nodes = Vec::new();
     for entry in open {
-        let h = entry.map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+        let h = entry.map_err(|e| map_unrar_error(&e, pw_opt, header_enc))?;
         let full_name = h.filename.to_string_lossy().replace('\\', "/");
         nodes.push(ArchiveNode {
             name: display_name(&full_name),
@@ -76,7 +108,7 @@ pub fn list(path: &Path, password: Option<&str>) -> EngineResult<Vec<ArchiveNode
             is_directory: h.is_directory(),
             size: h.unpacked_size as i64,
             packed_size: -1,
-            encrypted: h.is_encrypted(),
+            encrypted: h.is_encrypted() || header_enc,
             modified: (h.file_time as i64) * 1000,
         });
     }
@@ -91,26 +123,28 @@ pub fn extract(
 ) -> EngineResult<Vec<String>> {
     fs::create_dir_all(dest_dir)?;
     let pw_opt = password.filter(|s| !s.is_empty());
-    let archive = match pw_opt {
-        Some(pw) => Archive::with_password(path, pw),
-        None => Archive::new(path),
-    };
+    let archive = make_archive(path, pw_opt)?;
     let mut cursor = archive
         .open_for_processing()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+        .map_err(|e| map_unrar_error(&e, pw_opt, pw_opt.is_some()))?;
+    let header_enc = cursor.has_encrypted_headers();
 
     let mut errors = Vec::new();
     let mut done = 0i32;
 
     while let Some(header) = cursor
         .read_header()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?
+        .map_err(|e| map_unrar_error(&e, pw_opt, header_enc))?
     {
         if progress.is_cancelled() {
             break;
         }
         let name = header.entry().filename.to_string_lossy().replace('\\', "/");
         let is_dir = header.entry().is_directory();
+        let entry_enc = header_enc || header.entry().is_encrypted();
+        if !is_dir && entry_enc && pw_opt.is_none() {
+            return Err(EngineError::PasswordRequired);
+        }
         done += 1;
         progress.on_progress(&name, done, 0);
 
@@ -120,7 +154,7 @@ pub fn extract(
                 errors.push(format!("{name}: {e}"));
                 cursor = header
                     .skip()
-                    .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+                    .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
                 continue;
             }
         };
@@ -131,17 +165,26 @@ pub fn extract(
             }
             cursor = header
                 .skip()
-                .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+                .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
         } else {
-            if let Some(parent) = target.parent() {
+            let actual_target = match resolve_extract_target(target, &name, progress) {
+                TargetResolution::Write(p) => p,
+                TargetResolution::Skip => {
+                    cursor = header
+                        .skip()
+                        .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
+                    continue;
+                }
+                TargetResolution::Cancel => break,
+            };
+            if let Some(parent) = actual_target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            cursor = match header.extract_to(&target) {
+            cursor = match header.extract_to(&actual_target) {
                 Ok(next) => next,
                 Err(e) => {
-                    let msg = e.to_string();
-                    let _ = fs::remove_file(&target);
-                    return Err(map_rar_error(&msg, pw_opt));
+                    let _ = fs::remove_file(&actual_target);
+                    return Err(map_unrar_error(&e, pw_opt, entry_enc));
                 }
             };
         }
@@ -157,28 +200,30 @@ pub fn extract_entry(
 ) -> EngineResult<bool> {
     let wanted = normalize_entry_name(entry_name);
     let pw_opt = password.filter(|s| !s.is_empty());
-    let archive = match pw_opt {
-        Some(pw) => Archive::with_password(path, pw),
-        None => Archive::new(path),
-    };
+    let archive = make_archive(path, pw_opt)?;
     let mut cursor = archive
         .open_for_processing()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+        .map_err(|e| map_unrar_error(&e, pw_opt, pw_opt.is_some()))?;
+    let header_enc = cursor.has_encrypted_headers();
 
     while let Some(header) = cursor
         .read_header()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?
+        .map_err(|e| map_unrar_error(&e, pw_opt, header_enc))?
     {
+        let entry_enc = header_enc || header.entry().is_encrypted();
         let name = normalize_entry_name(&header.entry().filename.to_string_lossy());
         if name != wanted {
             cursor = header
                 .skip()
-                .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+                .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
             continue;
         }
         if header.entry().is_directory() {
             fs::create_dir_all(dest)?;
             return Ok(true);
+        }
+        if entry_enc && pw_opt.is_none() {
+            return Err(EngineError::PasswordRequired);
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
@@ -187,7 +232,7 @@ pub fn extract_entry(
             Ok(_) => return Ok(true),
             Err(e) => {
                 let _ = fs::remove_file(dest);
-                return Err(map_rar_error(&e.to_string(), pw_opt));
+                return Err(map_unrar_error(&e, pw_opt, entry_enc));
             }
         }
     }
@@ -207,31 +252,34 @@ pub fn extract_selected(
     }
     fs::create_dir_all(dest_dir)?;
     let pw_opt = password.filter(|s| !s.is_empty());
-    let archive = match pw_opt {
-        Some(pw) => Archive::with_password(path, pw),
-        None => Archive::new(path),
-    };
+    let archive = make_archive(path, pw_opt)?;
     let mut cursor = archive
         .open_for_processing()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+        .map_err(|e| map_unrar_error(&e, pw_opt, pw_opt.is_some()))?;
+    let header_enc = cursor.has_encrypted_headers();
 
     let mut errors = Vec::new();
     let mut done = 0i32;
 
     while let Some(header) = cursor
         .read_header()
-        .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?
+        .map_err(|e| map_unrar_error(&e, pw_opt, header_enc))?
     {
         if progress.is_cancelled() {
             break;
         }
+        let entry_enc = header_enc || header.entry().is_encrypted();
         let raw_name = header.entry().filename.to_string_lossy().replace('\\', "/");
         let Some(rel) = match_selected(&raw_name, inner_base, selected) else {
             cursor = header
                 .skip()
-                .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+                .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
             continue;
         };
+        let is_dir = header.entry().is_directory();
+        if !is_dir && entry_enc && pw_opt.is_none() {
+            return Err(EngineError::PasswordRequired);
+        }
         done += 1;
         progress.on_progress(&rel, done, 0);
 
@@ -241,24 +289,34 @@ pub fn extract_selected(
                 errors.push(format!("{rel}: {e}"));
                 cursor = header
                     .skip()
-                    .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+                    .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
                 continue;
             }
         };
-        if header.entry().is_directory() {
+        if is_dir {
             let _ = fs::create_dir_all(&target);
             cursor = header
                 .skip()
-                .map_err(|e| map_rar_error(&e.to_string(), pw_opt))?;
+                .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
         } else {
-            if let Some(parent) = target.parent() {
+            let actual_target = match resolve_extract_target(target, &rel, progress) {
+                TargetResolution::Write(p) => p,
+                TargetResolution::Skip => {
+                    cursor = header
+                        .skip()
+                        .map_err(|e| map_unrar_error(&e, pw_opt, entry_enc))?;
+                    continue;
+                }
+                TargetResolution::Cancel => break,
+            };
+            if let Some(parent) = actual_target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            cursor = match header.extract_to(&target) {
+            cursor = match header.extract_to(&actual_target) {
                 Ok(next) => next,
                 Err(e) => {
-                    let _ = fs::remove_file(&target);
-                    return Err(map_rar_error(&e.to_string(), pw_opt));
+                    let _ = fs::remove_file(&actual_target);
+                    return Err(map_unrar_error(&e, pw_opt, entry_enc));
                 }
             };
         }

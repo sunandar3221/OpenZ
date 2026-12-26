@@ -1,5 +1,6 @@
 package org.openz.core.archive
 
+import org.openz.core.fs.FileConflictAction
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.ReadAccess
 import org.openz.core.fs.Reporter
@@ -32,13 +33,20 @@ object ArchiveService {
 
     private val encryptedCache = ConcurrentHashMap<String, Boolean>()
 
-    private fun callback(report: Reporter, cancelled: AtomicBoolean): NativeProgressCallback =
+    private fun callback(
+        report: Reporter,
+        cancelled: AtomicBoolean,
+        onConflict: (String, Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.OVERWRITE }
+    ): NativeProgressCallback =
         object : NativeProgressCallback {
             override fun onProgress(detail: String, current: Int, total: Int) {
                 report(detail, current, total)
             }
 
             override fun isCancelled(): Boolean = cancelled.get()
+
+            override fun onConflict(name: String, isDir: Boolean): Int =
+                onConflict(name, isDir).code
         }
 
     fun open(
@@ -63,7 +71,8 @@ object ArchiveService {
         password: String?,
         destDir: File,
         report: Reporter,
-        cancelled: AtomicBoolean
+        cancelled: AtomicBoolean,
+        onConflict: (String, Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.OVERWRITE }
     ): List<String> {
         WriteAccess.mkdirs(destDir)
         return withReadableFile(file) { readable ->
@@ -73,7 +82,7 @@ object ArchiveService {
                     format = format.name,
                     password = password,
                     destDir = destDir.absolutePath,
-                    callback = callback(report, cancelled)
+                    callback = callback(report, cancelled, onConflict)
                 )
                 RustArchiveEngine.decodeStrings(raw)
             } else {
@@ -87,7 +96,7 @@ object ArchiveService {
                         callback = callback(report, cancelled)
                     )
                     val errors = RustArchiveEngine.decodeStrings(raw).toMutableList()
-                    copyTreeWithWriteAccess(tmpDir, destDir, errors)
+                    copyTreeWithWriteAccess(tmpDir, destDir, errors, cancelled, onConflict)
                     errors
                 } finally {
                     tmpDir.deleteRecursively()
@@ -275,7 +284,8 @@ object ArchiveService {
         selectedEntries: List<Pair<String, Boolean>>,
         destDir: File,
         report: Reporter,
-        cancelled: AtomicBoolean
+        cancelled: AtomicBoolean,
+        onConflict: (String, Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.OVERWRITE }
     ): List<String> {
         if (selectedEntries.isEmpty()) return emptyList()
         WriteAccess.mkdirs(destDir)
@@ -291,7 +301,7 @@ object ArchiveService {
                     selectedPaths = selPaths,
                     selectedDirs = selDirs,
                     destDir = destDir.absolutePath,
-                    callback = callback(report, cancelled)
+                    callback = callback(report, cancelled, onConflict)
                 )
                 RustArchiveEngine.decodeStrings(raw)
             } else {
@@ -308,7 +318,7 @@ object ArchiveService {
                         callback = callback(report, cancelled)
                     )
                     val errors = RustArchiveEngine.decodeStrings(raw).toMutableList()
-                    copyTreeWithWriteAccess(tmpDir, destDir, errors)
+                    copyTreeWithWriteAccess(tmpDir, destDir, errors, cancelled, onConflict)
                     errors
                 } finally {
                     tmpDir.deleteRecursively()
@@ -377,14 +387,39 @@ object ArchiveService {
         }
     }
 
-    private fun copyTreeWithWriteAccess(srcDir: File, destDir: File, errors: MutableList<String>) {
+    private fun copyTreeWithWriteAccess(
+        srcDir: File,
+        destDir: File,
+        errors: MutableList<String>,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        onConflict: (String, Boolean) -> FileConflictAction = { _, _ -> FileConflictAction.OVERWRITE }
+    ) {
         srcDir.listFiles()?.forEach { child ->
-            val target = File(destDir, child.name)
+            if (cancelled.get()) return
+            var target = File(destDir, child.name)
+            if (WriteAccess.exists(target)) {
+                val targetIsDir = ReadAccess.isDirectory(target)
+                when (onConflict(child.name, child.isDirectory || targetIsDir)) {
+                    FileConflictAction.CANCEL -> {
+                        cancelled.set(true)
+                        return
+                    }
+                    FileConflictAction.SKIP -> return@forEach
+                    FileConflictAction.KEEP_BOTH -> {
+                        target = FileOps.uniqueChild(destDir, child.name)
+                    }
+                    FileConflictAction.OVERWRITE -> {
+                        if (child.isDirectory != targetIsDir) {
+                            WriteAccess.deleteRecursively(target)
+                        }
+                    }
+                }
+            }
             if (child.isDirectory) {
                 if (!WriteAccess.mkdirs(target)) {
                     errors += "${child.name}: cannot create folder"
                 } else {
-                    copyTreeWithWriteAccess(child, target, errors)
+                    copyTreeWithWriteAccess(child, target, errors, cancelled, onConflict)
                 }
             } else {
                 if (!WriteAccess.copyOver(child, target)) {

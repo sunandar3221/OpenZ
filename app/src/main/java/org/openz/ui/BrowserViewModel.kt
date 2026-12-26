@@ -17,6 +17,7 @@ import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -28,11 +29,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.openz.core.archive.ArchiveFormat
 import org.openz.core.archive.ArchiveService
 import org.openz.core.archive.PasswordRequiredException
 import org.openz.core.archive.WrongPasswordException
+import org.openz.core.fs.FileConflictAction
 import org.openz.core.fs.FileOps
 import org.openz.core.fs.ReadAccess
 import org.openz.core.fs.SafStore
@@ -61,7 +64,10 @@ data class ArchiveState(
     val nodes: List<ArchiveNode>,
     val innerPath: String = "",
     /** Folder that held the archive, used as the default extraction target. */
-    val sourceDir: File? = null
+    val sourceDir: File? = null,
+    val sourceSafParentUri: String? = null,
+    val sourceSafDocUri: String? = null,
+    val sourceOriginalFile: File? = null
 ) {
     val name: String get() = displayName
 }
@@ -86,7 +92,18 @@ data class Clipboard(
     val totalCount: Int get() = files.size + safItems.size + (archiveSource?.entries?.size ?: 0)
 }
 
-enum class FileConflictAction { OVERWRITE, KEEP_BOTH, CANCEL }
+@Immutable
+data class ConflictPromptState(
+    val name: String,
+    val isDirectory: Boolean = false,
+    val allowApplyAll: Boolean = true,
+    val allowSkip: Boolean = true
+)
+
+data class ConflictChoice(
+    val action: FileConflictAction,
+    val applyToAll: Boolean = false
+)
 
 @Immutable
 data class ProgressState(
@@ -114,7 +131,7 @@ data class BrowserUiState(
     val shizukuAvailable: Boolean = false,
     val shizukuGranted: Boolean = false,
     val safStack: List<Pair<String, String>> = emptyList(),
-    val fileConflictPrompt: String? = null
+    val fileConflictPrompt: ConflictPromptState? = null
 ) {
     val inArchive: Boolean get() = archive != null
     val inSaf: Boolean get() = safStack.isNotEmpty() && archive == null
@@ -225,6 +242,12 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private var currentTask: Task? = null
     private var pendingPasswordAction: ((String) -> Unit)? = null
+    @Volatile
+    private var pendingPasswordCachePath: String? = null
+    @Volatile
+    private var pendingPasswordOwnsCache: Boolean = false
+    @Volatile
+    private var pendingConflictDeferred: CompletableDeferred<ConflictChoice>? = null
     private var loadJob: Job? = null
     private val pendingCleanupFiles = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile
@@ -237,8 +260,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     init {
         ShizukuShell.install(context)
         if (_ui.value.settings.autoCleanCache) {
+            val keep = activeCachePaths()
             viewModelScope.launch(Dispatchers.IO) {
-                org.openz.core.fs.CacheCleaner.pruneOnStartup(context)
+                org.openz.core.fs.CacheCleaner.pruneOnStartup(context, keep)
             }
         }
         refreshPrivilege()
@@ -632,7 +656,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     val format = entry.format ?: ArchiveFormat.detect(entry.name) ?: ArchiveFormat.detectByMagic(cached)
                     when {
                         kind == EntryKind.TEXT -> openText(cached, safUri = safUri)
-                        format != null -> openArchiveInTask(task, entry.name, cached, format, null, File(_ui.value.dir))
+                        format != null -> openArchiveInTask(
+                            task = task,
+                            displayName = entry.name,
+                            file = cached,
+                            format = format,
+                            password = null,
+                            sourceDir = File(_ui.value.dir),
+                            sourceSafParentUri = state.safStack.lastOrNull()?.second,
+                            sourceSafDocUri = entry.path
+                        )
                         kind == EntryKind.IMAGE -> _preview.value = cached
                         else -> {
                             pendingCleanupFiles.add(cached.absolutePath)
@@ -694,20 +727,37 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun openArchive(entry: FsEntry) {
         val format = entry.format ?: return
         if (isSafEntry(entry)) {
+            val safParent = _ui.value.safStack.lastOrNull()?.second
             startTask("Opening ${entry.name}", indeterminate = entry.size <= 0L) { task ->
                 val cached = copySafEntryToCache(entry, task)
                 if (task.cancelled.get()) return@startTask
                 if (cached == null) {
                     message("Cannot read ${entry.name}")
                 } else {
-                    openArchiveInTask(task, entry.name, cached, format, null, File(_ui.value.dir))
+                    openArchiveInTask(
+                        task = task,
+                        displayName = entry.name,
+                        file = cached,
+                        format = format,
+                        password = null,
+                        sourceDir = File(_ui.value.dir),
+                        sourceSafParentUri = safParent,
+                        sourceSafDocUri = entry.path
+                    )
                 }
             }
             return
         }
         val source = entry.toFile()
         withReadable(source) { readable ->
-            openArchiveInternal(entry.name, readable, format, null, source.parentFile)
+            openArchiveInternal(
+                displayName = entry.name,
+                file = readable,
+                format = format,
+                password = null,
+                sourceDir = source.parentFile,
+                sourceOriginalFile = if (readable != source) source else null
+            )
         }
     }
 
@@ -716,10 +766,23 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         file: File,
         format: ArchiveFormat,
         password: String?,
-        sourceDir: File?
+        sourceDir: File?,
+        sourceSafParentUri: String? = null,
+        sourceSafDocUri: String? = null,
+        sourceOriginalFile: File? = null
     ) {
         startTask("Opening $displayName", indeterminate = true) { task ->
-            openArchiveInTask(task, displayName, file, format, password, sourceDir)
+            openArchiveInTask(
+                task = task,
+                displayName = displayName,
+                file = file,
+                format = format,
+                password = password,
+                sourceDir = sourceDir,
+                sourceSafParentUri = sourceSafParentUri,
+                sourceSafDocUri = sourceSafDocUri,
+                sourceOriginalFile = sourceOriginalFile
+            )
         }
     }
 
@@ -729,9 +792,12 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         file: File,
         format: ArchiveFormat,
         password: String?,
-        sourceDir: File?
+        sourceDir: File?,
+        sourceSafParentUri: String? = null,
+        sourceSafDocUri: String? = null,
+        sourceOriginalFile: File? = null
     ) {
-        var usedPassword = password
+        val usedPassword = password
         val nodes = try {
             withContext(Dispatchers.IO) {
                 ArchiveService.open(file, format, password, { d, c, t -> task.report(d, c, t) }, task.cancelled)
@@ -739,7 +805,20 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             if (e !is PasswordRequiredException && e !is WrongPasswordException) throw e
             if (e is WrongPasswordException) message("Wrong password")
-            pendingPasswordAction = { pw -> openArchiveInternal(displayName, file, format, pw, sourceDir) }
+            pendingPasswordCachePath = file.absolutePath
+            pendingPasswordOwnsCache = sourceSafDocUri != null || sourceOriginalFile != null
+            pendingPasswordAction = { pw ->
+                openArchiveInternal(
+                    displayName = displayName,
+                    file = file,
+                    format = format,
+                    password = pw,
+                    sourceDir = sourceDir,
+                    sourceSafParentUri = sourceSafParentUri,
+                    sourceSafDocUri = sourceSafDocUri,
+                    sourceOriginalFile = sourceOriginalFile
+                )
+            }
             val prompt = if (e is WrongPasswordException) {
                 "Wrong password — try again for $displayName"
             } else {
@@ -749,7 +828,18 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         loadJob?.cancel()
-        val archive = ArchiveState(file, displayName, format, usedPassword, nodes, "", sourceDir)
+        val archive = ArchiveState(
+            file = file,
+            displayName = displayName,
+            format = format,
+            password = usedPassword,
+            nodes = nodes,
+            innerPath = "",
+            sourceDir = sourceDir,
+            sourceSafParentUri = sourceSafParentUri,
+            sourceSafDocUri = sourceSafDocUri,
+            sourceOriginalFile = sourceOriginalFile
+        )
         _ui.update {
             it.copy(
                 archive = archive,
@@ -788,17 +878,21 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         explicitPassword: String? = null,
         onReady: (File, ArchiveState) -> Unit
     ) {
-        val target = File(cacheDir(cacheKind, archive.name), entry.name)
+        val pathKey = entry.path.hashCode().toUInt().toString(16)
+        val target = File(File(cacheDir(cacheKind, archive.name), pathKey).apply { mkdirs() }, entry.name)
         startTask("$taskLabel ${entry.name}", indeterminate = true) { _ ->
-            var usedPassword = explicitPassword ?: archive.password
+            val usedPassword = explicitPassword ?: archive.password
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    target.delete()
                     ArchiveService.extractEntry(archive.file, archive.format, usedPassword, entry.path, target)
                 }
             }
             val err = result.exceptionOrNull()
             if (err is PasswordRequiredException || err is WrongPasswordException) {
                 if (err is WrongPasswordException) message("Wrong password")
+                pendingPasswordCachePath = archive.file.absolutePath
+                pendingPasswordOwnsCache = false
                 pendingPasswordAction = { pw ->
                     extractArchiveEntryWithPassword(archive, entry, cacheKind, taskLabel, pw, onReady)
                 }
@@ -813,8 +907,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 message(err.message ?: "Cannot extract ${entry.name}")
                 return@startTask
             }
-            val ok = result.getOrDefault(false) || target.exists()
-            if (ok && target.exists()) {
+            val ok = result.getOrDefault(false) && target.exists()
+            if (ok) {
                 val updatedArchive = if (usedPassword != null && usedPassword != archive.password) {
                     val next = archive.copy(password = usedPassword)
                     _ui.update { state ->
@@ -886,7 +980,34 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Opens the built-in editor for [file]. [origin] is the real path when [file] is only a cache
+     * Opens a text entry from local storage, SAF, or an open archive.
+     */
+    fun openEntryAsText(entry: FsEntry) {
+        if (entry.isDirectory) return
+        val state = _ui.value
+        val archive = state.archive
+        if (archive != null) {
+            openArchiveEntryAsText(archive, entry)
+            return
+        }
+        if (isSafEntry(entry) || state.inSaf) {
+            startTask("Opening ${entry.name}", indeterminate = entry.size <= 0L) { task ->
+                val safUri = Uri.parse(entry.path)
+                val cached = copySafEntryToCache(entry, task)
+                if (task.cancelled.get()) return@startTask
+                if (cached == null) {
+                    message("Cannot read ${entry.name}")
+                } else {
+                    openText(cached, safUri = safUri)
+                }
+            }
+            return
+        }
+        openText(entry.toFile())
+    }
+
+    /**
+     * Opens the built-in editor for [entry]. [origin] is the real path when [file] is only a cache
      * copy, so a successful save can be written back through the shell.
      */
     fun editEntryAsText(entry: FsEntry) {
@@ -948,16 +1069,23 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         if (archiveTarget != null) {
             val (archive, entryPath) = archiveTarget
             viewModelScope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
+                val outcome = withContext(Dispatchers.IO) {
+                    val updated = runCatching {
                         ArchiveService.updateZipEntry(archive.file, entryPath, saved, archive.password)
                     }.isSuccess
+                    if (!updated) return@withContext null
+                    syncModifiedArchive(archive)
                 }
-                if (ok) {
-                    reloadOpenArchive()
-                    message("Updated ${saved.name} in ${archive.name}")
-                } else {
-                    message("Cannot update ${archive.name}")
+                when (outcome) {
+                    true -> {
+                        reloadOpenArchive()
+                        message("Updated ${saved.name} in ${archive.name}")
+                    }
+                    false -> {
+                        reloadOpenArchive()
+                        message("Updated locally, failed to sync ${archive.name}")
+                    }
+                    null -> message("Cannot update ${archive.name}")
                 }
             }
             return
@@ -1253,12 +1381,47 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Saves the selected file to a SAF destination. */
     fun exportSelection(uri: Uri) {
-        val file = _ui.value.selection.firstOrNull()?.toFile() ?: return
+        val state = _ui.value
+        val entry = state.selection.firstOrNull() ?: return
+        if (entry.isDirectory) {
+            message("Select a file to export")
+            return
+        }
+        val archive = state.archive
+        if (archive != null) {
+            extractArchiveEntryWithPassword(archive, entry, "opened", "Exporting") { extracted, _ ->
+                viewModelScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                extracted.inputStream().use { it.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                            } ?: error("No output stream")
+                        }.isSuccess
+                    }
+                    message(if (ok) "Saved ${entry.name}" else "Save failed")
+                }
+            }
+            return
+        }
+        if (isSafEntry(entry) || state.inSaf) {
+            viewModelScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val input = context.contentResolver.openInputStream(Uri.parse(entry.path)) ?: error("No input stream")
+                        val out = context.contentResolver.openOutputStream(uri) ?: error("No output stream")
+                        input.use { src -> out.use { dst -> src.copyTo(dst, FileOps.DEFAULT_BUFFER) } }
+                    }.isSuccess
+                }
+                message(if (ok) "Saved ${entry.name}" else "Save failed")
+            }
+            return
+        }
+        val file = entry.toFile()
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        ReadAccess.open(file).use { it.copyTo(out) }
+                        ReadAccess.open(file).use { it.copyTo(out, FileOps.DEFAULT_BUFFER) }
                     } ?: error("No output stream")
                 }.isSuccess
             }
@@ -1306,6 +1469,57 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private inner class ConflictSession(private val task: Task) {
+        @Volatile
+        private var applyAllAction: FileConflictAction? = null
+
+        suspend fun prompt(
+            name: String,
+            isDirectory: Boolean = false,
+            allowApplyAll: Boolean = true,
+            allowSkip: Boolean = true
+        ): FileConflictAction {
+            if (task.cancelled.get()) return FileConflictAction.CANCEL
+            if (allowApplyAll) {
+                applyAllAction?.let { return it }
+            }
+            val deferred = CompletableDeferred<ConflictChoice>()
+            pendingConflictDeferred = deferred
+            _ui.update {
+                it.copy(
+                    fileConflictPrompt = ConflictPromptState(
+                        name = name,
+                        isDirectory = isDirectory,
+                        allowApplyAll = allowApplyAll,
+                        allowSkip = allowSkip
+                    )
+                )
+            }
+            if (task.cancelled.get()) {
+                pendingConflictDeferred = null
+                _ui.update { it.copy(fileConflictPrompt = null) }
+                return FileConflictAction.CANCEL
+            }
+            val choice = try {
+                deferred.await()
+            } finally {
+                if (pendingConflictDeferred === deferred) {
+                    pendingConflictDeferred = null
+                }
+                _ui.update { it.copy(fileConflictPrompt = null) }
+            }
+            if (choice.action == FileConflictAction.CANCEL) {
+                task.cancelled.set(true)
+            } else if (choice.applyToAll && allowApplyAll) {
+                applyAllAction = choice.action
+            }
+            return choice.action
+        }
+
+        fun resolveBlocking(name: String, isDirectory: Boolean): FileConflictAction =
+            runBlocking { prompt(name, isDirectory = isDirectory, allowApplyAll = true, allowSkip = true) }
+    }
+
     fun newFile(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed.contains('/')) {
@@ -1315,61 +1529,64 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val state = _ui.value
         if (state.inSaf) {
             val parentUri = Uri.parse(state.safStack.last().second)
-            startTask("Creating file", indeterminate = true) { _ ->
-                val exists = withContext(Dispatchers.IO) { SafStore.findChild(context, parentUri, trimmed) != null }
-                if (exists) {
-                    _ui.update { it.copy(fileConflictPrompt = trimmed) }
-                    return@startTask
+            startTask("Creating file", indeterminate = true) { task ->
+                val conflict = ConflictSession(task)
+                val existing = withContext(Dispatchers.IO) { SafStore.findChildInfo(context, parentUri, trimmed) }
+                val created = if (existing != null) {
+                    when (conflict.prompt(trimmed, isDirectory = existing.isDirectory, allowApplyAll = false, allowSkip = false)) {
+                        FileConflictAction.CANCEL -> {
+                            message("Cancelled")
+                            return@startTask
+                        }
+                        FileConflictAction.OVERWRITE -> withContext(Dispatchers.IO) {
+                            SafStore.createFile(context, parentUri, trimmed, overwrite = true)
+                        }
+                        FileConflictAction.KEEP_BOTH -> withContext(Dispatchers.IO) {
+                            val unique = FileOps.uniqueName(SafStore.existingNames(context, parentUri), trimmed)
+                            SafStore.createFile(context, parentUri, unique, overwrite = false)
+                        }
+                        FileConflictAction.SKIP -> return@startTask
+                    }
+                } else {
+                    withContext(Dispatchers.IO) { SafStore.createFile(context, parentUri, trimmed) }
                 }
-                val created = withContext(Dispatchers.IO) { SafStore.createFile(context, parentUri, trimmed) }
                 message(if (created != null) "File $created created" else "Cannot create file")
             }
             return
         }
         val dir = File(state.dir)
-        startTask("Creating file", indeterminate = true) { _ ->
-            val exists = withContext(Dispatchers.IO) { WriteAccess.exists(File(dir, trimmed)) }
-            if (exists) {
-                _ui.update { it.copy(fileConflictPrompt = trimmed) }
-                return@startTask
+        startTask("Creating file", indeterminate = true) { task ->
+            val conflict = ConflictSession(task)
+            val target = File(dir, trimmed)
+            val exists = withContext(Dispatchers.IO) { WriteAccess.exists(target) }
+            val created = if (exists) {
+                val isDir = withContext(Dispatchers.IO) { ReadAccess.isDirectory(target) }
+                when (conflict.prompt(trimmed, isDirectory = isDir, allowApplyAll = false, allowSkip = false)) {
+                    FileConflictAction.CANCEL -> {
+                        message("Cancelled")
+                        return@startTask
+                    }
+                    FileConflictAction.OVERWRITE -> withContext(Dispatchers.IO) {
+                        if (isDir) WriteAccess.deleteRecursively(target)
+                        FileOps.createFile(dir, trimmed, overwrite = true)
+                    }
+                    FileConflictAction.KEEP_BOTH -> withContext(Dispatchers.IO) {
+                        val unique = FileOps.uniqueChild(dir, trimmed)
+                        FileOps.createFile(dir, unique.name, overwrite = false)
+                    }
+                    FileConflictAction.SKIP -> return@startTask
+                }
+            } else {
+                withContext(Dispatchers.IO) { FileOps.createFile(dir, trimmed) }
             }
-            val created = withContext(Dispatchers.IO) { FileOps.createFile(dir, trimmed) }
             message("File ${created.name} created")
         }
     }
 
-    fun resolveFileConflict(action: FileConflictAction) {
-        val name = _ui.value.fileConflictPrompt ?: return
+    fun resolveFileConflict(action: FileConflictAction, applyToAll: Boolean = false) {
+        val deferred = pendingConflictDeferred
         _ui.update { it.copy(fileConflictPrompt = null) }
-        if (action == FileConflictAction.CANCEL) return
-        val state = _ui.value
-        if (state.inSaf) {
-            val parentUri = Uri.parse(state.safStack.last().second)
-            startTask("Creating file", indeterminate = true) { _ ->
-                val created = withContext(Dispatchers.IO) {
-                    if (action == FileConflictAction.OVERWRITE) {
-                        SafStore.createFile(context, parentUri, name, overwrite = true)
-                    } else {
-                        val unique = FileOps.uniqueName(SafStore.existingNames(context, parentUri), name)
-                        SafStore.createFile(context, parentUri, unique, overwrite = false)
-                    }
-                }
-                message(if (created != null) "File $created created" else "Cannot create file")
-            }
-            return
-        }
-        val dir = File(state.dir)
-        startTask("Creating file", indeterminate = true) { _ ->
-            val created = withContext(Dispatchers.IO) {
-                if (action == FileConflictAction.OVERWRITE) {
-                    FileOps.createFile(dir, name, overwrite = true)
-                } else {
-                    val target = FileOps.uniqueChild(dir, name)
-                    FileOps.createFile(dir, target.name, overwrite = false)
-                }
-            }
-            message("File ${created.name} created")
-        }
+        deferred?.complete(ConflictChoice(action, applyToAll))
     }
 
     fun rename(entry: FsEntry, newName: String) {
@@ -1399,24 +1616,37 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             val paths = state.selection.map { it.path }
             if (paths.isEmpty()) return
             startTask("Deleting ${paths.size} item(s)", indeterminate = true) { _ ->
-                withContext(Dispatchers.IO) {
+                val synced = withContext(Dispatchers.IO) {
                     ArchiveService.deleteZipEntries(archive.file, paths, archive.password)
+                    syncModifiedArchive(archive)
                 }
                 _ui.update { it.copy(selected = emptySet()) }
                 reloadOpenArchive()
-                message("Deleted from ${archive.name}")
+                message(if (synced) "Deleted from ${archive.name}" else "Deleted locally, failed to sync ${archive.name}")
             }
             return
         }
         if (state.inSaf) {
             val items = state.selection
             if (items.isEmpty()) return
-            startTask("Deleting ${items.size} item(s)", indeterminate = true) { _ ->
-                val failed = withContext(Dispatchers.IO) {
-                    items.count { !SafStore.delete(context, Uri.parse(it.path)) }
+            val parentUri = state.safStack.lastOrNull()?.second?.let(Uri::parse)
+            startTask("Deleting ${items.size} item(s)") { task ->
+                var failed = 0
+                withContext(Dispatchers.IO) {
+                    items.forEachIndexed { idx, item ->
+                        if (task.cancelled.get()) return@forEachIndexed
+                        task.report(item.name, idx + 1, items.size)
+                        if (!SafStore.delete(context, Uri.parse(item.path), parentUri)) failed++
+                    }
                 }
                 _ui.update { it.copy(selected = emptySet()) }
-                message(if (failed == 0) "Deleted" else "$failed item(s) failed")
+                message(
+                    when {
+                        task.cancelled.get() -> "Cancelled"
+                        failed == 0 -> "Deleted"
+                        else -> "$failed item(s) failed"
+                    }
+                )
             }
             return
         }
@@ -1427,7 +1657,13 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 FileOps.delete(files, { d, c, t -> task.report(d, c, t) }, task.cancelled)
             }
             _ui.update { it.copy(selected = emptySet()) }
-            if (errors.isEmpty()) message("Deleted") else message("${errors.size} item(s) failed")
+            message(
+                when {
+                    task.cancelled.get() -> "Cancelled"
+                    errors.isEmpty() -> "Deleted"
+                    else -> "${errors.size} item(s) failed"
+                }
+            )
         }
     }
 
@@ -1491,7 +1727,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             if (state.inSaf) {
                 val destUri = Uri.parse(state.safStack.last().second)
                 startTask("Copying from ${archSrc.archiveName}") { task ->
-                    val tempDir = File(context.cacheDir, "archcopy/${System.currentTimeMillis()}").apply { mkdirs() }
+                    val conflict = ConflictSession(task)
+                    val tempDir = File(context.cacheDir, "archcopy/${System.nanoTime()}").apply { mkdirs() }
                     try {
                         val extractErr = withContext(Dispatchers.IO) {
                             runCatching {
@@ -1505,6 +1742,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                         val err = extractErr.exceptionOrNull()
                         if (err is PasswordRequiredException || err is WrongPasswordException) {
                             if (err is WrongPasswordException) message("Wrong password")
+                            pendingPasswordCachePath = archSrc.archiveFile.absolutePath
+                            pendingPasswordOwnsCache = false
                             pendingPasswordAction = { pw -> paste(pw) }
                             val prompt = if (err is WrongPasswordException) {
                                 "Wrong password — try again for ${archSrc.archiveName}"
@@ -1516,20 +1755,27 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         val errors = ArrayList<String>(extractErr.getOrDefault(emptyList()))
                         if (err != null) errors += (err.message ?: "Extract failed")
-                        if (errors.isEmpty()) {
+                        if (errors.isEmpty() && !task.cancelled.get()) {
                             withContext(Dispatchers.IO) {
                                 tempDir.listFiles()?.forEach { child ->
                                     if (!task.cancelled.get()) {
-                                        errors += SafStore.copyLocalToSaf(context, child, destUri, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                                        val res = SafStore.copyLocalToSaf(
+                                            context, child, destUri,
+                                            { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                                            onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
+                                        )
+                                        errors += res.errors
                                     }
                                 }
                             }
                         }
-                        if (errors.isEmpty()) {
-                            _ui.update { it.copy(clipboard = null) }
-                            message("Copied")
-                        } else {
-                            message("${errors.size} item(s) failed")
+                        when {
+                            task.cancelled.get() -> message("Cancelled")
+                            errors.isEmpty() -> {
+                                _ui.update { it.copy(clipboard = null) }
+                                message("Copied")
+                            }
+                            else -> message("${errors.size} item(s) failed")
                         }
                     } finally {
                         tempDir.deleteRecursively()
@@ -1538,18 +1784,22 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 val dest = File(state.dir)
                 startTask("Copying from ${archSrc.archiveName}") { task ->
+                    val conflict = ConflictSession(task)
                     val extractErr = withContext(Dispatchers.IO) {
                         runCatching {
                             ArchiveService.extractSelected(
                                 archSrc.archiveFile, archSrc.format, usePw,
                                 archSrc.innerBase, archSrc.entries, dest,
-                                { d, c, t -> task.report(d, c, t) }, task.cancelled
+                                { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                                onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
                             )
                         }
                     }
                     val err = extractErr.exceptionOrNull()
                     if (err is PasswordRequiredException || err is WrongPasswordException) {
                         if (err is WrongPasswordException) message("Wrong password")
+                        pendingPasswordCachePath = archSrc.archiveFile.absolutePath
+                        pendingPasswordOwnsCache = false
                         pendingPasswordAction = { pw -> paste(pw) }
                         val prompt = if (err is WrongPasswordException) {
                             "Wrong password — try again for ${archSrc.archiveName}"
@@ -1560,64 +1810,96 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                         return@startTask
                     }
                     val errors = extractErr.getOrNull()
-                    if (errors == null) {
-                        message(err?.message ?: "Copy failed")
-                    } else if (errors.isEmpty()) {
-                        _ui.update { it.copy(clipboard = null) }
-                        message("Copied")
-                    } else {
-                        message("${errors.size} item(s) failed")
+                    when {
+                        task.cancelled.get() -> message("Cancelled")
+                        errors == null -> message(err?.message ?: "Copy failed")
+                        errors.isEmpty() -> {
+                            _ui.update { it.copy(clipboard = null) }
+                            message("Copied")
+                        }
+                        else -> message("${errors.size} item(s) failed")
                     }
                 }
             }
             return
         }
+        val srcSafParentUri = clip.sourceDir.takeIf { it.startsWith("content://") }?.let(Uri::parse)
         if (state.inSaf) {
-            val destUri = Uri.parse(state.safStack.last().second)
+            val destUriStr = state.safStack.last().second
+            val destUri = Uri.parse(destUriStr)
             startTask(if (clip.move) "Moving" else "Copying") { task ->
+                val conflict = ConflictSession(task)
                 val errors = ArrayList<String>()
                 withContext(Dispatchers.IO) {
                     for ((name, srcUri) in clip.safItems) {
                         if (task.cancelled.get()) break
-                        val errs = SafStore.copySafToSaf(context, srcUri, name, destUri, { d, c, t -> task.report(d, c, t) }, task.cancelled)
-                        errors += errs
-                        if (clip.move && errs.isEmpty() && !SafStore.delete(context, srcUri)) errors += name
+                        if (clip.move && clip.sourceDir == destUriStr) continue
+                        val res = SafStore.copySafToSaf(
+                            context, srcUri, name, destUri,
+                            { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                            onConflict = { n, isDir -> conflict.resolveBlocking(n, isDir) }
+                        )
+                        errors += res.errors
+                        if (clip.move && !task.cancelled.get() && !res.skipped && res.errors.isEmpty()) {
+                            if (!SafStore.delete(context, srcUri, srcSafParentUri)) errors += name
+                        }
                     }
                     for (src in clip.files) {
                         if (task.cancelled.get()) break
-                        val errs = SafStore.copyLocalToSaf(context, src, destUri, { d, c, t -> task.report(d, c, t) }, task.cancelled)
-                        errors += errs
-                        if (clip.move && errs.isEmpty() && !WriteAccess.delete(src)) errors += src.name
+                        val res = SafStore.copyLocalToSaf(
+                            context, src, destUri,
+                            { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                            onConflict = { n, isDir -> conflict.resolveBlocking(n, isDir) }
+                        )
+                        errors += res.errors
+                        if (clip.move && !task.cancelled.get() && !res.skipped && res.errors.isEmpty()) {
+                            if (!WriteAccess.deleteRecursively(src)) errors += src.name
+                        }
                     }
                 }
-                if (errors.isEmpty()) {
-                    _ui.update { it.copy(clipboard = null) }
-                    message(if (clip.move) "Moved" else "Copied")
-                } else {
-                    message("${errors.size} item(s) failed")
+                when {
+                    task.cancelled.get() -> message("Cancelled")
+                    errors.isEmpty() -> {
+                        _ui.update { it.copy(clipboard = null) }
+                        message(if (clip.move) "Moved" else "Copied")
+                    }
+                    else -> message("${errors.size} item(s) failed")
                 }
             }
             return
         }
         val dest = File(state.dir)
         startTask(if (clip.move) "Moving" else "Copying") { task ->
+            val conflict = ConflictSession(task)
             val errors = ArrayList<String>()
             withContext(Dispatchers.IO) {
                 if (clip.files.isNotEmpty()) {
-                    errors += FileOps.copyOrMove(clip.files, dest, clip.move, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                    errors += FileOps.copyOrMove(
+                        clip.files, dest, clip.move,
+                        { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                        onConflict = { n, isDir -> conflict.resolveBlocking(n, isDir) }
+                    )
                 }
                 for ((name, srcUri) in clip.safItems) {
                     if (task.cancelled.get()) break
-                    val errs = SafStore.copySafToLocal(context, srcUri, name, dest, { d, c, t -> task.report(d, c, t) }, task.cancelled)
-                    errors += errs
-                    if (clip.move && errs.isEmpty() && !SafStore.delete(context, srcUri)) errors += name
+                    val res = SafStore.copySafToLocal(
+                        context, srcUri, name, dest,
+                        { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                        onConflict = { n, isDir -> conflict.resolveBlocking(n, isDir) }
+                    )
+                    errors += res.errors
+                    if (clip.move && !task.cancelled.get() && !res.skipped && res.errors.isEmpty()) {
+                        if (!SafStore.delete(context, srcUri, srcSafParentUri)) errors += name
+                    }
                 }
             }
-            if (errors.isEmpty()) {
-                _ui.update { it.copy(clipboard = null) }
-                message(if (clip.move) "Moved" else "Copied")
-            } else {
-                message("${errors.size} item(s) failed")
+            when {
+                task.cancelled.get() -> message("Cancelled")
+                errors.isEmpty() -> {
+                    _ui.update { it.copy(clipboard = null) }
+                    message(if (clip.move) "Moved" else "Copied")
+                }
+                else -> message("${errors.size} item(s) failed")
             }
         }
     }
@@ -1674,7 +1956,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onAppResumed() {
         isAppForeground = true
-        if (_ui.value.settings.autoCleanCache) {
+        if (_ui.value.settings.autoCleanCache &&
+            currentTask == null &&
+            _ui.value.passwordPrompt == null &&
+            _ui.value.fileConflictPrompt == null
+        ) {
             val pending = synchronized(pendingCleanupFiles) {
                 if (pendingCleanupFiles.isEmpty()) emptyList()
                 else pendingCleanupFiles.toList().also { pendingCleanupFiles.clear() }
@@ -1756,8 +2042,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val paths = HashSet<String>()
         _ui.value.archive?.file?.absolutePath?.let(paths::add)
         _textView.value?.file?.absolutePath?.let(paths::add)
+        _editor.value?.absolutePath?.let(paths::add)
         _preview.value?.absolutePath?.let(paths::add)
+        _ui.value.clipboard?.archiveSource?.archiveFile?.absolutePath?.let(paths::add)
         activeImportPath?.let(paths::add)
+        pendingPasswordCachePath?.let(paths::add)
         return paths
     }
 
@@ -1770,6 +2059,27 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSavedPasswords() {
         applySettings(_ui.value.settings.copy(savedPasswords = emptySet()), reload = false)
+    }
+
+    private suspend fun syncModifiedArchive(archive: ArchiveState): Boolean = withContext(Dispatchers.IO) {
+        val safDocStr = archive.sourceSafDocUri
+        if (safDocStr != null) {
+            val docUri = Uri.parse(safDocStr)
+            val parentUri = archive.sourceSafParentUri?.let(Uri::parse)
+            return@withContext if (parentUri != null) {
+                SafStore.overwriteStream(context, parentUri, docUri, archive.displayName) { out ->
+                    archive.file.inputStream().use { it.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                    true
+                }
+            } else {
+                SafStore.writeFile(context, docUri, archive.file)
+            }
+        }
+        val original = archive.sourceOriginalFile
+        if (original != null) {
+            return@withContext WriteAccess.copyOver(archive.file, original)
+        }
+        true
     }
 
     fun addFileToOpenArchive(uri: Uri) {
@@ -1786,18 +2096,22 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             val displayName = cached.name.substringAfter('-', cached.name)
             val entryPath = archive.innerPath + displayName
-            withContext(Dispatchers.IO) {
-                ArchiveService.addFileToZip(
-                    archive.file,
-                    cached,
-                    entryPath,
-                    archive.password,
-                    _ui.value.settings.compressionLevel
-                )
-                cached.delete()
+            val synced = withContext(Dispatchers.IO) {
+                try {
+                    ArchiveService.addFileToZip(
+                        archive.file,
+                        cached,
+                        entryPath,
+                        archive.password,
+                        _ui.value.settings.compressionLevel
+                    )
+                } finally {
+                    cached.delete()
+                }
+                syncModifiedArchive(archive)
             }
             reloadOpenArchive()
-            message("Added $displayName")
+            message(if (synced) "Added $displayName" else "Added locally, failed to sync ${archive.name}")
         }
     }
 
@@ -1824,7 +2138,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun copySingle(entry: FsEntry, move: Boolean) {
-        val archive = _ui.value.archive
+        val state = _ui.value
+        val archive = state.archive
         if (archive != null) {
             if (move) {
                 message("Entries inside an archive can only be copied")
@@ -1844,24 +2159,44 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             message("Copied ${entry.name} from ${archive.name}")
             return
         }
+        if (isSafEntry(entry) || state.inSaf) {
+            val sourceDir = state.safStack.lastOrNull()?.second ?: ""
+            _ui.update {
+                it.copy(clipboard = Clipboard(emptyList(), move, sourceDir, safItems = listOf(entry.name to Uri.parse(entry.path))))
+            }
+            message(if (move) "Ready to move ${entry.name}" else "Copied ${entry.name}")
+            return
+        }
         val file = entry.toFile()
-        _ui.update { it.copy(clipboard = Clipboard(listOf(file), move, _ui.value.dir)) }
+        _ui.update { it.copy(clipboard = Clipboard(listOf(file), move, state.dir)) }
         message(if (move) "Ready to move ${entry.name}" else "Copied ${entry.name}")
     }
 
     fun deleteSingle(entry: FsEntry) {
-        val archive = _ui.value.archive
+        val state = _ui.value
+        val archive = state.archive
         if (archive != null) {
             if (archive.format != ArchiveFormat.ZIP) {
                 message("Only ZIP archives can be modified")
                 return
             }
             startTask("Deleting ${entry.name}", indeterminate = true) { _ ->
-                withContext(Dispatchers.IO) {
+                val synced = withContext(Dispatchers.IO) {
                     ArchiveService.deleteZipEntries(archive.file, listOf(entry.path), archive.password)
+                    syncModifiedArchive(archive)
                 }
                 reloadOpenArchive()
-                message("Deleted ${entry.name}")
+                message(if (synced) "Deleted ${entry.name}" else "Deleted locally, failed to sync ${archive.name}")
+            }
+            return
+        }
+        if (isSafEntry(entry) || state.inSaf) {
+            val parentUri = state.safStack.lastOrNull()?.second?.let(Uri::parse)
+            startTask("Deleting ${entry.name}", indeterminate = true) { _ ->
+                val ok = withContext(Dispatchers.IO) {
+                    SafStore.delete(context, Uri.parse(entry.path), parentUri)
+                }
+                message(if (ok) "Deleted ${entry.name}" else "Delete failed")
             }
             return
         }
@@ -1893,97 +2228,327 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         password: String?,
         level: Int,
         deleteSource: Boolean = false,
-        customSources: List<File>? = null,
-        customDestDir: File? = null
+        customSourcePaths: List<String>? = null,
+        customDestDir: String? = null
     ) {
         val state = _ui.value
         if (state.inArchive) {
             message("Cannot compress inside an archive")
             return
         }
-        val dir = customDestDir ?: File(state.dir)
-        val sources = (customSources ?: state.selection.map { it.toFile() }).filter { WriteAccess.exists(it) }
-        if (sources.isEmpty()) {
+        val destDirStr = customDestDir?.takeIf { it.isNotBlank() }
+            ?: if (state.inSaf) state.safStack.last().second else state.dir
+        val rawPaths = customSourcePaths ?: state.selection.map { it.path }
+        if (rawPaths.isEmpty()) {
             message("Select at least one file or folder")
             return
         }
+        val isSafDest = destDirStr.startsWith("content://")
+        val safParentForDelete = if (state.inSaf) state.safStack.lastOrNull()?.second else null
+        val knownNames = state.entries.associate { it.path to it.name }
         val fileName = if (name.contains('.')) name else ArchiveFormat.suggestedName(format, name)
-        val dest = File(dir, fileName)
-        if (WriteAccess.exists(dest)) {
-            message("$fileName already exists")
-            return
-        }
+
         startTask("Compressing to $fileName") { task ->
-            withContext(Dispatchers.IO) {
-                ArchiveService.create(sources, dest, format, password, level,
-                    { d, c, t -> task.report(d, c, t) }, task.cancelled,
-                    scratchDir = File(context.cacheDir, "compress"))
-                if (deleteSource && !task.cancelled.get()) {
-                    FileOps.delete(sources, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+            val conflict = ConflictSession(task)
+            val stageDir = File(context.cacheDir, "compress-stage/${System.nanoTime()}")
+            val scratchDir = File(context.cacheDir, "compress/${System.nanoTime()}")
+            var createdName = fileName
+            try {
+                val stagedFiles = ArrayList<File>(rawPaths.size)
+                val safSources = ArrayList<Uri>()
+                val localSources = ArrayList<File>()
+                val missing = withContext(Dispatchers.IO) {
+                    var fail = false
+                    for ((idx, p) in rawPaths.withIndex()) {
+                        if (task.cancelled.get()) break
+                        if (p.startsWith("content://")) {
+                            val uri = Uri.parse(p)
+                            val entryName = knownNames[p]
+                                ?: queryDisplayName(uri)
+                                ?: uri.lastPathSegment?.substringAfterLast('/')
+                                ?: "item_$idx"
+                            val staged = File(File(stageDir, idx.toString()).apply { mkdirs() }, entryName)
+                            if (!SafStore.copySafTreeToLocal(context, uri, staged, task.cancelled)) {
+                                fail = true
+                                break
+                            }
+                            stagedFiles += staged
+                            safSources += uri
+                        } else {
+                            val f = File(p)
+                            if (WriteAccess.exists(f)) {
+                                stagedFiles += f
+                                localSources += f
+                            }
+                        }
+                    }
+                    fail
                 }
+                if (task.cancelled.get()) {
+                    message("Cancelled")
+                    return@startTask
+                }
+                if (missing || stagedFiles.isEmpty()) {
+                    message("Select at least one readable file or folder")
+                    return@startTask
+                }
+
+                if (isSafDest) {
+                    val destUri = Uri.parse(destDirStr)
+                    val existing = withContext(Dispatchers.IO) { SafStore.findChildInfo(context, destUri, fileName) }
+                    var overwriteExisting: SafStore.SafChild? = null
+                    if (existing != null) {
+                        val choice = conflict.prompt(fileName, isDirectory = existing.isDirectory, allowApplyAll = false, allowSkip = false)
+                        when (choice) {
+                            FileConflictAction.CANCEL -> {
+                                message("Cancelled")
+                                return@startTask
+                            }
+                            FileConflictAction.KEEP_BOTH -> {
+                                createdName = withContext(Dispatchers.IO) {
+                                    FileOps.uniqueName(SafStore.existingNames(context, destUri), fileName)
+                                }
+                            }
+                            FileConflictAction.OVERWRITE -> overwriteExisting = existing
+                            FileConflictAction.SKIP -> {
+                                message("Skipped")
+                                return@startTask
+                            }
+                        }
+                    }
+                    scratchDir.mkdirs()
+                    val tempArchive = File(scratchDir, createdName)
+                    withContext(Dispatchers.IO) {
+                        ArchiveService.create(
+                            stagedFiles, tempArchive, format, password, level,
+                            { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                            scratchDir = scratchDir
+                        )
+                    }
+                    if (task.cancelled.get()) {
+                        message("Cancelled")
+                        return@startTask
+                    }
+                    val writeOk = withContext(Dispatchers.IO) {
+                        val targetExisting = overwriteExisting
+                        if (targetExisting != null && !targetExisting.isDirectory) {
+                            SafStore.overwriteStream(context, destUri, targetExisting.uri, createdName) { out ->
+                                tempArchive.inputStream().use { it.copyTo(out, FileOps.DEFAULT_BUFFER) }
+                                true
+                            }
+                        } else {
+                            if (targetExisting != null) {
+                                SafStore.delete(context, targetExisting.uri, destUri)
+                            }
+                            val res = SafStore.copyLocalToSaf(
+                                context, tempArchive, destUri,
+                                { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                                onConflict = { _, _ -> FileConflictAction.OVERWRITE }
+                            )
+                            res.errors.isEmpty()
+                        }
+                    }
+                    if (!writeOk) {
+                        message("Cannot write $createdName")
+                        return@startTask
+                    }
+                } else {
+                    val destDir = File(destDirStr)
+                    var dest = File(destDir, createdName)
+                    val exists = withContext(Dispatchers.IO) { WriteAccess.exists(dest) }
+                    if (exists) {
+                        val isDir = withContext(Dispatchers.IO) { ReadAccess.isDirectory(dest) }
+                        when (conflict.prompt(createdName, isDirectory = isDir, allowApplyAll = false, allowSkip = false)) {
+                            FileConflictAction.CANCEL -> {
+                                message("Cancelled")
+                                return@startTask
+                            }
+                            FileConflictAction.KEEP_BOTH -> {
+                                dest = withContext(Dispatchers.IO) { FileOps.uniqueChild(destDir, createdName) }
+                                createdName = dest.name
+                            }
+                            FileConflictAction.OVERWRITE -> {
+                                if (isDir) {
+                                    withContext(Dispatchers.IO) { WriteAccess.deleteRecursively(dest) }
+                                }
+                            }
+                            FileConflictAction.SKIP -> {
+                                message("Skipped")
+                                return@startTask
+                            }
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        ArchiveService.create(
+                            stagedFiles, dest, format, password, level,
+                            { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                            scratchDir = scratchDir
+                        )
+                    }
+                }
+
+                if (deleteSource && !task.cancelled.get()) {
+                    withContext(Dispatchers.IO) {
+                        val parentUri = safParentForDelete?.let(Uri::parse)
+                        for (uri in safSources) {
+                            if (task.cancelled.get()) break
+                            SafStore.delete(context, uri, parentUri)
+                        }
+                        if (localSources.isNotEmpty() && !task.cancelled.get()) {
+                            FileOps.delete(localSources, { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                        }
+                    }
+                }
+                _ui.update { it.copy(selected = emptySet()) }
+                message(if (task.cancelled.get()) "Cancelled" else "Created $createdName")
+            } finally {
+                stageDir.deleteRecursively()
+                scratchDir.deleteRecursively()
             }
-            _ui.update { it.copy(selected = emptySet()) }
-            message(if (task.cancelled.get()) "Cancelled" else "Created $fileName")
         }
     }
 
-    fun extractTo(destDir: File, password: String?) {
+    fun extractTo(destDir: File, password: String?, cachedSaf: Map<String, File> = emptyMap()) {
         val state = _ui.value
         val archiveState = state.archive
-        val targets: List<File> = if (archiveState != null) {
-            listOf(archiveState.file)
+        data class ExtractTarget(val label: String, val format: ArchiveFormat, val localFile: File?, val safEntry: FsEntry?)
+        val targets: List<ExtractTarget> = if (archiveState != null) {
+            listOf(ExtractTarget(archiveState.displayName, archiveState.format, archiveState.file, null))
         } else {
-            state.selection.filter { it.format != null }.map { it.toFile() }
+            state.selection.mapNotNull { entry ->
+                val fmt = entry.format ?: return@mapNotNull null
+                if (isSafEntry(entry)) ExtractTarget(entry.name, fmt, cachedSaf[entry.path], entry)
+                else ExtractTarget(entry.name, fmt, entry.toFile(), null)
+            }
         }
         if (targets.isEmpty()) {
             message("Select an archive first")
             return
         }
         startTask("Extracting") { task ->
+            val conflict = ConflictSession(task)
             val errors = ArrayList<String>()
-            for (target in targets) {
-                val format = ArchiveFormat.detect(target.name) ?: continue
-                val archive = if (target.canRead()) {
-                    target
+            val createdCaches = HashMap<String, File>(cachedSaf)
+            var keepCachesForRetry = false
+            try {
+                for (target in targets) {
+                    if (task.cancelled.get()) break
+                    val archive: File = if (target.safEntry != null) {
+                        val existing = createdCaches[target.safEntry.path]
+                        if (existing != null && existing.exists()) {
+                            existing
+                        } else {
+                            val copied = copySafEntryToCache(target.safEntry, task)
+                            if (task.cancelled.get()) break
+                            if (copied == null) {
+                                errors += "${target.label}: cannot read"
+                                continue
+                            }
+                            createdCaches[target.safEntry.path] = copied
+                            copied
+                        }
+                    } else {
+                        val f = target.localFile ?: continue
+                        val readable = if (f.canRead()) {
+                            f
+                        } else {
+                            withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, f) }
+                        }
+                        if (readable == null) {
+                            errors += "${target.label}: cannot read"
+                            continue
+                        }
+                        readable
+                    }
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            ArchiveService.extract(
+                                archive,
+                                target.format,
+                                password ?: archiveState?.password,
+                                destDir,
+                                { d, c, t -> task.report(d, c, t) },
+                                task.cancelled,
+                                onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
+                            )
+                        }
+                    }
+                    result.onSuccess { errors += it }.onFailure { e ->
+                        if (e is PasswordRequiredException || e is WrongPasswordException) {
+                            keepCachesForRetry = true
+                            if (e is WrongPasswordException) message("Wrong password")
+                            val cacheSnapshot = HashMap(createdCaches)
+                            pendingPasswordCachePath = if (target.safEntry != null) archive.absolutePath else null
+                            pendingPasswordOwnsCache = target.safEntry != null
+                            pendingPasswordAction = { pw -> extractTo(destDir, pw, cacheSnapshot) }
+                            val prompt = if (e is WrongPasswordException) {
+                                "Wrong password — try again for ${target.label}"
+                            } else {
+                                "Password for ${target.label}"
+                            }
+                            _ui.update { it.copy(passwordPrompt = prompt) }
+                            return@startTask
+                        }
+                        errors += "${target.label}: ${e.message}"
+                    }
+                }
+                if (task.cancelled.get()) {
+                    message("Cancelled")
                 } else {
-                    withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, target) }
+                    _ui.update { it.copy(selected = emptySet()) }
+                    message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
                 }
-                if (archive == null) {
-                    errors += "${target.name}: cannot read"
-                    continue
-                }
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        ArchiveService.extract(archive, format, password ?: archiveState?.password, destDir,
-                            { d, c, t -> task.report(d, c, t) }, task.cancelled)
+            } finally {
+                if (!keepCachesForRetry) {
+                    for ((path, f) in createdCaches) {
+                        if (path.startsWith("content://")) deleteSafCacheFile(f)
                     }
-                }
-                val finalResult = result
-                finalResult.onSuccess { errors += it }.onFailure { e ->
-                    if (e is PasswordRequiredException || e is WrongPasswordException) {
-                        if (e is WrongPasswordException) message("Wrong password")
-                        pendingPasswordAction = { pw -> extractTo(destDir, pw) }
-                        _ui.update { it.copy(passwordPrompt = "Password for ${archive.name}") }
-                        return@startTask
-                    }
-                    errors += "${archive.name}: ${e.message}"
                 }
             }
-            _ui.update { it.copy(selected = emptySet()) }
-            message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
         }
     }
 
     fun extractHere(password: String? = null) {
         val state = _ui.value
         val archive = state.archive
-        val dest = if (archive != null) {
+        if (archive != null) {
+            val safParent = archive.sourceSafParentUri
+            if (safParent != null) {
+                val subName = ArchiveFormat.stripExtension(archive.name)
+                val dummyEntry = FsEntry(
+                    name = archive.displayName,
+                    path = archive.sourceSafDocUri ?: "",
+                    isDirectory = false,
+                    size = archive.file.length(),
+                    modified = archive.file.lastModified(),
+                    kind = EntryKind.ARCHIVE,
+                    format = archive.format
+                )
+                extractSafArchiveToParent(
+                    entry = dummyEntry,
+                    format = archive.format,
+                    parentUriStr = safParent,
+                    subFolderName = subName,
+                    password = password ?: archive.password,
+                    existingCache = archive.file,
+                    ownsCache = false
+                )
+                return
+            }
             val base = archive.sourceDir ?: File("/")
-            File(base, ArchiveFormat.stripExtension(archive.name))
-        } else {
-            File(state.dir)
+            extractTo(File(base, ArchiveFormat.stripExtension(archive.name)), password)
+            return
         }
-        extractTo(dest, password)
+        if (state.inSaf) {
+            val selectedArchive = state.selection.firstOrNull { it.format != null }
+            if (selectedArchive == null) {
+                message("Select an archive first")
+                return
+            }
+            extractSafArchive(selectedArchive, selectedArchive.format!!, toSubfolder = false, password = password)
+            return
+        }
+        extractTo(File(state.dir), password)
     }
 
     fun extractEntryHere(entry: FsEntry) {
@@ -2007,21 +2572,54 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         extractSingleArchive(entry.toFile(), format, destDir)
     }
 
+    private fun deleteSafCacheFile(file: File) {
+        val parent = file.parentFile
+        if (parent != null && parent.parentFile?.name == "saf") {
+            parent.deleteRecursively()
+        } else {
+            file.delete()
+        }
+    }
+
     private fun extractSafArchive(
         entry: FsEntry,
         format: ArchiveFormat,
         toSubfolder: Boolean,
-        password: String? = null
+        password: String? = null,
+        existingCache: File? = null
     ) {
         val parentUriStr = _ui.value.safStack.lastOrNull()?.second ?: return
+        val subName = if (toSubfolder) ArchiveFormat.stripExtension(entry.name) else null
+        extractSafArchiveToParent(entry, format, parentUriStr, subName, password, existingCache, ownsCache = true)
+    }
+
+    private fun extractSafArchiveToParent(
+        entry: FsEntry,
+        format: ArchiveFormat,
+        parentUriStr: String,
+        subFolderName: String?,
+        password: String?,
+        existingCache: File?,
+        ownsCache: Boolean
+    ) {
         startTask("Extracting ${entry.name}") { task ->
-            val cached = copySafEntryToCache(entry, task)
-            if (task.cancelled.get()) return@startTask
+            val conflict = ConflictSession(task)
+            val cached = if (existingCache != null && existingCache.exists()) {
+                existingCache
+            } else {
+                copySafEntryToCache(entry, task)
+            }
+            if (task.cancelled.get()) {
+                if (ownsCache && cached != null) deleteSafCacheFile(cached)
+                message("Cancelled")
+                return@startTask
+            }
             if (cached == null) {
                 message("${entry.name}: cannot read")
                 return@startTask
             }
-            val tempDir = File(context.cacheDir, "saf-extract/${System.currentTimeMillis()}").apply { mkdirs() }
+            var keepCacheForRetry = false
+            val tempDir = File(context.cacheDir, "saf-extract/${System.nanoTime()}").apply { mkdirs() }
             try {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
@@ -2033,46 +2631,90 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 result.onFailure { e ->
                     if (e is PasswordRequiredException || e is WrongPasswordException) {
+                        keepCacheForRetry = true
                         if (e is WrongPasswordException) message("Wrong password")
-                        pendingPasswordAction = { pw -> extractSafArchive(entry, format, toSubfolder, pw) }
-                        _ui.update { it.copy(passwordPrompt = "Password for ${entry.name}") }
+                        pendingPasswordCachePath = cached.absolutePath
+                        pendingPasswordOwnsCache = ownsCache
+                        pendingPasswordAction = { pw ->
+                            extractSafArchiveToParent(entry, format, parentUriStr, subFolderName, pw, cached, ownsCache)
+                        }
+                        val prompt = if (e is WrongPasswordException) {
+                            "Wrong password — try again for ${entry.name}"
+                        } else {
+                            "Password for ${entry.name}"
+                        }
+                        _ui.update { it.copy(passwordPrompt = prompt) }
                         return@startTask
                     }
                     message("${entry.name}: ${e.message}")
                     return@startTask
                 }
                 val extractErrors = result.getOrNull().orEmpty()
-                if (task.cancelled.get()) return@startTask
+                if (task.cancelled.get()) {
+                    message("Cancelled")
+                    return@startTask
+                }
                 val writeErrors = withContext(Dispatchers.IO) {
                     val parentUri = Uri.parse(parentUriStr)
-                    val targetUri = if (toSubfolder) {
-                        val subName = ArchiveFormat.stripExtension(entry.name)
-                        DocumentFile.fromTreeUri(context, parentUri)?.createDirectory(subName)?.uri ?: parentUri
+                    val targetUri = if (subFolderName != null) {
+                        val existingSub = SafStore.findChildInfo(context, parentUri, subFolderName)
+                        if (existingSub != null) {
+                            when (conflict.resolveBlocking(subFolderName, existingSub.isDirectory)) {
+                                FileConflictAction.CANCEL -> {
+                                    task.cancelled.set(true)
+                                    return@withContext emptyList<String>()
+                                }
+                                FileConflictAction.SKIP -> return@withContext emptyList<String>()
+                                FileConflictAction.KEEP_BOTH -> {
+                                    val unique = FileOps.uniqueName(SafStore.existingNames(context, parentUri), subFolderName)
+                                    SafStore.createDirReturningUri(context, parentUri, unique) ?: return@withContext listOf(unique)
+                                }
+                                FileConflictAction.OVERWRITE -> {
+                                    if (existingSub.isDirectory) {
+                                        existingSub.uri
+                                    } else {
+                                        SafStore.delete(context, existingSub.uri, parentUri)
+                                        SafStore.createDirReturningUri(context, parentUri, subFolderName) ?: return@withContext listOf(subFolderName)
+                                    }
+                                }
+                            }
+                        } else {
+                            SafStore.createDirReturningUri(context, parentUri, subFolderName) ?: parentUri
+                        }
                     } else {
                         parentUri
                     }
                     val errs = ArrayList<String>()
                     tempDir.listFiles()?.forEach { child ->
                         if (!task.cancelled.get()) {
-                            errs += SafStore.copyLocalToSaf(
+                            val res = SafStore.copyLocalToSaf(
                                 context, child, targetUri,
-                                { d, c, t -> task.report(d, c, t) }, task.cancelled
+                                { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                                onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
                             )
+                            errs += res.errors
                         }
                     }
                     errs
                 }
-                val totalErrors = extractErrors.size + writeErrors.size
-                message(if (totalErrors == 0) "Extracted ${entry.name}" else "$totalErrors error(s)")
+                if (task.cancelled.get()) {
+                    message("Cancelled")
+                } else {
+                    val totalErrors = extractErrors.size + writeErrors.size
+                    message(if (totalErrors == 0) "Extracted ${entry.name}" else "$totalErrors error(s)")
+                }
             } finally {
                 tempDir.deleteRecursively()
-                cached.delete()
+                if (ownsCache && !keepCacheForRetry) {
+                    deleteSafCacheFile(cached)
+                }
             }
         }
     }
 
     private fun extractSingleArchive(target: File, format: ArchiveFormat, destDir: File, password: String? = null) {
         startTask("Extracting ${target.name}") { task ->
+            val conflict = ConflictSession(task)
             val archive = if (target.canRead()) {
                 target
             } else {
@@ -2084,18 +2726,31 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    ArchiveService.extract(archive, format, password, destDir,
-                        { d, c, t -> task.report(d, c, t) }, task.cancelled)
+                    ArchiveService.extract(
+                        archive, format, password, destDir,
+                        { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                        onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
+                    )
                 }
             }
-            val finalResult = result
-            finalResult.onSuccess { errors ->
-                message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
+            result.onSuccess { errors ->
+                if (task.cancelled.get()) {
+                    message("Cancelled")
+                } else {
+                    message(if (errors.isEmpty()) "Extracted to ${destDir.absolutePath}" else "${errors.size} error(s)")
+                }
             }.onFailure { e ->
                 if (e is PasswordRequiredException || e is WrongPasswordException) {
                     if (e is WrongPasswordException) message("Wrong password")
+                    pendingPasswordCachePath = null
+                    pendingPasswordOwnsCache = false
                     pendingPasswordAction = { pw -> extractSingleArchive(target, format, destDir, pw) }
-                    _ui.update { it.copy(passwordPrompt = "Password for ${target.name}") }
+                    val prompt = if (e is WrongPasswordException) {
+                        "Wrong password — try again for ${target.name}"
+                    } else {
+                        "Password for ${target.name}"
+                    }
+                    _ui.update { it.copy(passwordPrompt = prompt) }
                     return@startTask
                 }
                 message("${target.name}: ${e.message}")
@@ -2104,25 +2759,19 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun quickCompress(entry: FsEntry, format: ArchiveFormat) {
-        val dir = File(_ui.value.dir)
-        val base = entry.name.substringBeforeLast('.', entry.name)
+        val state = _ui.value
+        val base = ArchiveFormat.stripExtension(entry.name)
         val fileName = ArchiveFormat.suggestedName(format, base)
-        val dest = File(dir, fileName)
-        if (WriteAccess.exists(dest)) {
-            message("$fileName already exists")
-            return
-        }
-        val level = _ui.value.settings.compressionLevel
-        startTask("Compressing to $fileName") { task ->
-            withContext(Dispatchers.IO) {
-                ArchiveService.create(
-                    listOf(entry.toFile()), dest, format, null, level,
-                    { d, c, t -> task.report(d, c, t) }, task.cancelled,
-                    scratchDir = File(context.cacheDir, "compress")
-                )
-            }
-            message(if (task.cancelled.get()) "Cancelled" else "Created $fileName")
-        }
+        val destDirStr = if (state.inSaf) state.safStack.last().second else state.dir
+        compress(
+            name = fileName,
+            format = format,
+            password = null,
+            level = state.settings.compressionLevel,
+            deleteSource = false,
+            customSourcePaths = listOf(entry.path),
+            customDestDir = destDirStr
+        )
     }
 
     fun installPackage(entry: FsEntry) {
@@ -2167,7 +2816,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         installSplitBundle(cached)
                     } finally {
-                        cached.delete()
+                        deleteSafCacheFile(cached)
                     }
                 }
                 if (err != null) message(err)
@@ -2193,20 +2842,20 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        startTask("Installing ${entry.name}", indeterminate = true) { task ->
-            withReadable(entry.toFile()) { readable ->
-                viewModelScope.launch {
-                    val err = withContext(Dispatchers.IO) {
-                        installSplitBundle(readable)
-                    }
-                    if (err != null) message(err)
-                }
+        startTask("Installing ${entry.name}", indeterminate = true) { _ ->
+            val err = withContext(Dispatchers.IO) {
+                val file = entry.toFile()
+                val readable = if (file.canRead()) file else ShizukuShell.localCopy(context, file)
+                if (readable == null) "Cannot read ${file.name} — grant Shizuku access"
+                else installSplitBundle(readable)
             }
+            if (err != null) message(err)
         }
     }
 
     private fun installSplitBundle(bundle: File): String? {
-        val tempDir = File(context.cacheDir, "install/${System.currentTimeMillis()}").apply { mkdirs() }
+        val tempDir = File(context.cacheDir, "install/${System.nanoTime()}").apply { mkdirs() }
+        var registeredReceiver: BroadcastReceiver? = null
         return try {
             val errors = ArchiveService.extract(
                 bundle, ArchiveFormat.ZIP, null, tempDir,
@@ -2238,17 +2887,19 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                         s.fsync(out)
                     }
                 }
-                val action = "org.openz.INSTALL_RESULT_${System.currentTimeMillis()}"
+                val action = "org.openz.INSTALL_RESULT_${System.nanoTime()}"
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(ctx: Context, intent: Intent) {
-                        runCatching { context.unregisterReceiver(this) }
                         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
                         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                             @Suppress("DEPRECATION")
                             val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                             confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             if (confirm != null) startSafely(confirm)
-                        } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                            return
+                        }
+                        runCatching { context.unregisterReceiver(this) }
+                        if (status == PackageInstaller.STATUS_SUCCESS) {
                             message("Installed ${bundle.name}")
                         } else {
                             val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Install failed"
@@ -2262,6 +2913,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     context.registerReceiver(receiver, filter)
                 }
+                registeredReceiver = receiver
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val pi = PendingIntent.getBroadcast(context, sessionId, Intent(action), flags)
@@ -2269,6 +2921,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             }
             null
         } catch (e: Exception) {
+            registeredReceiver?.let { runCatching { context.unregisterReceiver(it) } }
             e.message ?: "Install failed"
         } finally {
             tempDir.deleteRecursively()
@@ -2277,10 +2930,20 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun submitPassword(password: String?, save: Boolean = false) {
         val action = pendingPasswordAction
+        val cachePath = pendingPasswordCachePath
+        val ownsCache = pendingPasswordOwnsCache
         pendingPasswordAction = null
+        pendingPasswordCachePath = null
+        pendingPasswordOwnsCache = false
         _ui.update { it.copy(passwordPrompt = null) }
         if (save && !password.isNullOrEmpty()) addSavedPassword(password)
-        if (action != null && password != null) action(password)
+        if (action != null && password != null) {
+            action(password)
+        } else if (password == null && ownsCache && cachePath != null && cachePath !in activeCachePaths()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                deleteSafCacheFile(File(cachePath))
+            }
+        }
     }
 
     // ------------------------------------------------------------------ shizuku
@@ -2396,6 +3059,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelTask() {
         currentTask?.cancelled?.set(true)
+        pendingConflictDeferred?.complete(ConflictChoice(FileConflictAction.CANCEL, false))
     }
 
     // ------------------------------------------------------------------ task plumbing
@@ -2411,12 +3075,17 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 block(task)
+            } catch (e: WrongPasswordException) {
+                message(e.message ?: "Wrong password")
+                _ui.update { it.copy(passwordPrompt = "Wrong password — try again") }
             } catch (e: PasswordRequiredException) {
                 message("Password required")
                 _ui.update { it.copy(passwordPrompt = title) }
             } catch (e: Exception) {
                 message(e.message ?: e.javaClass.simpleName)
             } finally {
+                pendingConflictDeferred = null
+                _ui.update { it.copy(fileConflictPrompt = null) }
                 currentTask = null
                 _progress.value = null
                 load()
@@ -2442,13 +3111,15 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private fun archiveEntries(archive: ArchiveState): List<FsEntry> {
         val prefix = archive.innerPath
         val dirs = LinkedHashMap<String, FsEntry>()
-        val files = ArrayList<FsEntry>()
+        val files = LinkedHashMap<String, FsEntry>()
         for (node in archive.nodes) {
-            val full = node.fullName.replace('\\', '/').trimStart('/')
+            var full = node.fullName.replace('\\', '/').trimStart('/')
+            while (full.startsWith("./")) full = full.removePrefix("./")
+            if (full == "." || full.isEmpty()) continue
             if (!full.startsWith(prefix)) continue
             val rel = full.substring(prefix.length)
             if (rel.isEmpty()) continue
-            val parts = rel.split('/').filter { it.isNotEmpty() }
+            val parts = rel.split('/').filter { it.isNotEmpty() && it != "." }
             if (parts.isEmpty()) continue
             if (parts.size > 1) {
                 val dirName = parts[0]
@@ -2466,9 +3137,10 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     dirs[parts[0]] = existing.copy(encrypted = true)
                 }
             } else {
-                files += FsEntry(
+                val path = prefix + parts[0]
+                files[path] = FsEntry(
                     name = parts[0],
-                    path = prefix + parts[0],
+                    path = path,
                     isDirectory = false,
                     size = node.size,
                     modified = node.modified,
@@ -2480,7 +3152,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
         val collator = String.CASE_INSENSITIVE_ORDER
         return dirs.values.sortedWith(compareBy(collator) { it.name }) +
-            files.sortedWith(compareBy(collator) { it.name })
+            files.values.sortedWith(compareBy(collator) { it.name })
     }
 
     private fun directoryEntry(prefix: String, name: String, encrypted: Boolean = false) = FsEntry(
@@ -2500,6 +3172,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        pendingConflictDeferred?.complete(ConflictChoice(FileConflictAction.CANCEL, false))
+        pendingConflictDeferred = null
         stopDirObserver()
         runCatching { context.unregisterReceiver(storageReceiver) }
         PluginManager.closeAll(context)
