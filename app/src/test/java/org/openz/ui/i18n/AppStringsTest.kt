@@ -47,6 +47,7 @@ class AppStringsTest {
             assertTrue("$lang.folderExistsTitle blank", s.folderExistsTitle.isNotBlank())
             assertTrue("$lang.fileExistsMessage blank", s.fileExistsMessage("demo.txt").contains("demo.txt"))
             assertTrue("$lang.chooseDestinationFolder blank", s.chooseDestinationFolder.isNotBlank())
+            assertTrue("$lang.share blank", s.share.isNotBlank())
         }
     }
 }

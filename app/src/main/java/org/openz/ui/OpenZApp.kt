@@ -104,6 +104,7 @@ import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -1118,6 +1119,11 @@ private fun OpenZAppContent(
                 selectionActionsOpen = false
                 state.selection.firstOrNull()?.let { saveCopyLauncher.launch(it.name) }
             },
+            onShare = {
+                selectionActionsOpen = false
+                selectionMode = SelectionMode.NONE
+                vm.shareSelection(s.share)
+            },
             onInfo = {
                 selectionActionsOpen = false
                 state.selection.firstOrNull()?.let { dialog = AppDialog.Properties(it) }
@@ -1186,6 +1192,10 @@ private fun OpenZAppContent(
                 tappedFile = null
                 vm.copySingle(entry, move = false)
             },
+            onShare = {
+                tappedFile = null
+                vm.shareEntry(entry, s.share)
+            },
             onInfo = {
                 tappedFile = null
                 dialog = AppDialog.Properties(entry)
@@ -1231,6 +1241,10 @@ private fun OpenZAppContent(
                 vm.clearSelection()
                 vm.toggleSelect(entry.name)
                 dialog = AppDialog.Compress
+            },
+            onShare = {
+                contextEntry = null
+                vm.shareEntry(entry, s.share)
             },
             onInfo = {
                 contextEntry = null
@@ -2192,6 +2206,7 @@ private fun FileTapBottomSheet(
     onCompress7z: () -> Unit,
     onCompress: () -> Unit,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
     onInfo: () -> Unit
 ) {
     val s = LocalStrings.current
@@ -2246,6 +2261,7 @@ private fun FileTapBottomSheet(
                         SheetActionRow(Icons.Filled.FileDownload, s.compressToZip, onCompressZip)
                         SheetActionRow(Icons.Filled.FileDownload, s.compressTo7z, onCompress7z)
                         SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
+                        SheetActionRow(Icons.Filled.Share, s.share, onShare)
                     }
                     isArchive -> {
                         Row(
@@ -2268,6 +2284,7 @@ private fun FileTapBottomSheet(
                             SheetActionRow(Icons.Filled.Edit, s.editText, onEditText)
                         }
                         SheetActionRow(Icons.Filled.FileDownload, s.compress, onCompress)
+                        SheetActionRow(Icons.Filled.Share, s.share, onShare)
                     }
                     else -> {
                         SheetActionRow(Icons.Outlined.OpenInNew, s.open, onViewOrOpen)
@@ -2282,6 +2299,7 @@ private fun FileTapBottomSheet(
                         } else {
                             SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
                         }
+                        SheetActionRow(Icons.Filled.Share, s.share, onShare)
                         SheetActionRow(Icons.Filled.Info, s.information, onInfo)
                     }
                 }
@@ -2303,6 +2321,7 @@ private fun ItemContextBottomSheet(
     onEditText: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCompress: () -> Unit,
+    onShare: () -> Unit,
     onInfo: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
@@ -2357,6 +2376,9 @@ private fun ItemContextBottomSheet(
                 }
                 if (!inArchive) {
                     SheetActionRow(Icons.Filled.Archive, s.compress, onCompress)
+                }
+                if (!entry.isDirectory) {
+                    SheetActionRow(Icons.Filled.Share, s.share, onShare)
                 }
                 SheetActionRow(Icons.Filled.Info, s.information, onInfo)
                 SheetActionRow(Icons.Filled.ContentCopy, s.copy, onCopy)
@@ -2604,10 +2626,12 @@ private fun SelectionActionsBottomSheet(
     onDelete: () -> Unit,
     onText: () -> Unit,
     onSaveCopy: () -> Unit,
+    onShare: () -> Unit,
     onInfo: () -> Unit
 ) {
     val s = LocalStrings.current
     val single = state.selection.size == 1 && state.selection.firstOrNull()?.isDirectory == false
+    val hasFiles = state.selection.any { !it.isDirectory }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2652,6 +2676,9 @@ private fun SelectionActionsBottomSheet(
                 if (single) {
                     SheetActionRow(Icons.Filled.Description, s.text, onText)
                     SheetActionRow(Icons.Filled.Save, s.save, onSaveCopy)
+                }
+                if (hasFiles) {
+                    SheetActionRow(Icons.Filled.Share, s.share, onShare)
                 }
                 if (!state.inArchive || state.archive?.format == ArchiveFormat.ZIP) {
                     SheetActionRow(Icons.Filled.Delete, s.delete, onDelete)

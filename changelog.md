@@ -1,5 +1,15 @@
 # Changelog — OpenZ
 
+## 2.3.3 — 2026-12-27
+
+Rilis **OpenZ 2.3.3** menambahkan tombol **Bagikan** pada menu sheet file dan multi-select.
+
+### Fitur Bagikan (Share)
+- Menambahkan tombol **Bagikan** (`Share`) di `FileTapBottomSheet` (termasuk APK, arsip, dan file biasa), `ItemContextBottomSheet` (tekan lama pada file), dan `SelectionActionsBottomSheet` (berbagi satu atau banyak file sekaligus).
+- Mendukung penuh file lokal, folder terlindungi Shizuku, folder SAF, serta entri di dalam arsip (termasuk arsip ber-kata sandi).
+- Menggunakan `ACTION_SEND` untuk 1 file dan `ACTION_SEND_MULTIPLE` untuk banyak file lengkap dengan `ClipData` agar izin baca URI diteruskan ke aplikasi tujuan.
+- Menambahkan terjemahan `share` untuk 5 bahasa (`EN`, `ID`, `JA`, `KO`, `ES`) beserta unit test.
+
 ## 2.3.2 — 2026-12-27
 
 Rilis **OpenZ 2.3.2** menghadirkan mode pemilih folder tujuan ekstrak interaktif bergaya ZArchiver.

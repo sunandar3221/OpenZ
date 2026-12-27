@@ -176,7 +176,8 @@ data class Strings(
     val openSystemFiles: String,
     val selectFile: String,
     val selectFiles: String,
-    val chooseDestinationFolder: String
+    val chooseDestinationFolder: String,
+    val share: String
 )
 
 private val EN = Strings(
@@ -335,7 +336,8 @@ private val EN = Strings(
     openSystemFiles = "Open Files",
     selectFile = "Select file",
     selectFiles = "Select files",
-    chooseDestinationFolder = "Choose destination folder"
+    chooseDestinationFolder = "Choose destination folder",
+    share = "Share"
 )
 
 private val ID = Strings(
@@ -494,7 +496,8 @@ private val ID = Strings(
     openSystemFiles = "Buka Files",
     selectFile = "Pilih file",
     selectFiles = "Pilih file",
-    chooseDestinationFolder = "Pilih folder tujuan"
+    chooseDestinationFolder = "Pilih folder tujuan",
+    share = "Bagikan"
 )
 
 private val JA = Strings(
@@ -653,7 +656,8 @@ private val JA = Strings(
     openSystemFiles = "ファイルを開く",
     selectFile = "ファイルを選択",
     selectFiles = "ファイルを選択",
-    chooseDestinationFolder = "展開先フォルダを選択"
+    chooseDestinationFolder = "展開先フォルダを選択",
+    share = "共有"
 )
 
 private val KO = Strings(
@@ -812,7 +816,8 @@ private val KO = Strings(
     openSystemFiles = "파일 앱 열기",
     selectFile = "파일 선택",
     selectFiles = "파일 선택",
-    chooseDestinationFolder = "대상 폴더 선택"
+    chooseDestinationFolder = "대상 폴더 선택",
+    share = "공유"
 )
 
 private val ES = Strings(
@@ -971,7 +976,8 @@ private val ES = Strings(
     openSystemFiles = "Abrir Archivos",
     selectFile = "Seleccionar archivo",
     selectFiles = "Seleccionar archivos",
-    chooseDestinationFolder = "Elige la carpeta de destino"
+    chooseDestinationFolder = "Elige la carpeta de destino",
+    share = "Compartir"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

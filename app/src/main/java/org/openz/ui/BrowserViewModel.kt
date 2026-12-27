@@ -1214,6 +1214,165 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun shareEntry(entry: FsEntry, chooserTitle: String = "Share") {
+        if (entry.isDirectory) {
+            message("Select a file to share")
+            return
+        }
+        val archive = _ui.value.archive
+        if (archive != null) {
+            extractArchiveEntryWithPassword(archive, entry, "opened", "Preparing") { target, _ ->
+                pendingCleanupFiles.add(target.absolutePath)
+                launchShareFiles(listOf(target), chooserTitle)
+            }
+            return
+        }
+        shareEntries(listOf(entry), chooserTitle)
+    }
+
+    fun shareSelection(chooserTitle: String = "Share") {
+        val state = _ui.value
+        val filesOnly = state.selection.filterNot { it.isDirectory }
+        if (filesOnly.isEmpty()) {
+            message("Select a file to share")
+            return
+        }
+        val archive = state.archive
+        if (archive != null) {
+            if (filesOnly.size > 1) {
+                startTask("Preparing ${filesOnly.size} file(s)") { task ->
+                    val outDir = File(cacheDir("opened", archive.name), "share-${System.nanoTime()}").apply { mkdirs() }
+                    val extracted = withContext(Dispatchers.IO) {
+                        val errs = runCatching {
+                            ArchiveService.extractSelected(
+                                archive.file,
+                                archive.format,
+                                archive.password,
+                                archive.innerPath,
+                                filesOnly.map { it.path to false },
+                                outDir,
+                                { d, c, t -> task.report(d, c, t) },
+                                task.cancelled
+                            )
+                        }
+                        if (errs.isFailure) {
+                            outDir.deleteRecursively()
+                            return@withContext emptyList<File>() to errs.exceptionOrNull()
+                        }
+                        outDir.walkTopDown().filter { it.isFile }.toList() to null
+                    }
+                    val err = extracted.second
+                    if (err is PasswordRequiredException || err is WrongPasswordException) {
+                        if (err is WrongPasswordException) message("Wrong password")
+                        pendingPasswordCachePath = archive.file.absolutePath
+                        pendingPasswordOwnsCache = false
+                        pendingPasswordAction = { _ -> shareSelection(chooserTitle) }
+                        _ui.update {
+                            it.copy(
+                                passwordPrompt = if (err is WrongPasswordException) {
+                                    "Wrong password — try again for ${archive.name}"
+                                } else {
+                                    "Password for ${archive.name}"
+                                }
+                            )
+                        }
+                        return@startTask
+                    }
+                    if (err != null) {
+                        message(err.message ?: "Cannot share files")
+                        return@startTask
+                    }
+                    if (task.cancelled.get()) {
+                        outDir.deleteRecursively()
+                        return@startTask
+                    }
+                    if (extracted.first.isEmpty()) {
+                        outDir.deleteRecursively()
+                        message("Cannot share files")
+                    } else {
+                        extracted.first.forEach { pendingCleanupFiles.add(it.absolutePath) }
+                        launchShareFiles(extracted.first, chooserTitle)
+                    }
+                }
+            } else {
+                shareEntry(filesOnly.first(), chooserTitle)
+            }
+            return
+        }
+        shareEntries(filesOnly, chooserTitle)
+    }
+
+    private fun shareEntries(entries: List<FsEntry>, chooserTitle: String) {
+        val hasSaf = entries.any { isSafEntry(it) }
+        val hasUnreadable = entries.any { !isSafEntry(it) && !it.toFile().canRead() }
+        if (!hasSaf && !hasUnreadable) {
+            launchShareFiles(entries.map { it.toFile() }, chooserTitle)
+            return
+        }
+        startTask("Preparing ${entries.size} file(s)", indeterminate = true) { task ->
+            val files = withContext(Dispatchers.IO) {
+                entries.mapNotNull { entry ->
+                    if (task.cancelled.get()) return@mapNotNull null
+                    if (isSafEntry(entry)) {
+                        copySafEntryToCache(entry, task)?.also { pendingCleanupFiles.add(it.absolutePath) }
+                    } else {
+                        val f = entry.toFile()
+                        if (f.canRead()) f else ShizukuShell.localCopy(context, f)?.also {
+                            pendingCleanupFiles.add(it.absolutePath)
+                        }
+                    }
+                }
+            }
+            if (task.cancelled.get()) return@startTask
+            if (files.isEmpty()) {
+                message("Cannot share selected file(s)")
+            } else {
+                launchShareFiles(files, chooserTitle)
+            }
+        }
+    }
+
+    private fun launchShareFiles(files: List<File>, chooserTitle: String) {
+        val uris = ArrayList<Uri>(files.size)
+        val mimes = LinkedHashSet<String>()
+        for (file in files) {
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull() ?: continue
+            uris += uri
+            mimes += mimeOf(file)
+        }
+        if (uris.isEmpty()) {
+            message("Cannot share selected file(s)")
+            return
+        }
+        val commonMime = if (mimes.size == 1) mimes.first() else "*/*"
+        val base = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = commonMime
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                clipData = android.content.ClipData.newRawUri(files.first().name, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            val clip = android.content.ClipData.newRawUri(files.first().name, uris.first())
+            for (i in 1 until uris.size) {
+                clip.addItem(android.content.ClipData.Item(uris[i]))
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = commonMime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        val chooser = Intent.createChooser(base, chooserTitle)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!startSafely(chooser)) {
+            message("No app can handle sharing")
+        }
+    }
+
     // ------------------------------------------------------------------ incoming files (SAF, "open with")
 
     fun openUri(uri: Uri) {
