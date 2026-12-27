@@ -1,5 +1,15 @@
 # Changelog — OpenZ
 
+## 2.3.2 — 2026-12-27
+
+Rilis **OpenZ 2.3.2** menghadirkan mode pemilih folder tujuan ekstrak interaktif bergaya ZArchiver.
+
+### Pemilih Folder Tujuan Ekstrak Interaktif
+- Mengganti dialog teks `ExtractDialog` dengan layar penjelajahan folder tujuan langsung saat tombol **Ekstrak** ditekan (baik dari menu tap file maupun multi-select).
+- Menambahkan toolbar khusus `ExtractDestinationTopBar` dengan tombol batal (`X`), dropdown folder/storage, tombol tambah folder baru (`+`) di folder tujuan, tombol view/sort, menu overflow ringkas, serta garis aksen ungu tipis di bawah toolbar.
+- Menambahkan FAB bulat panah ganda ke bawah untuk mengonfirmasi ekstraksi ke folder yang sedang dibuka, dan menampilkan toast **Pilih folder tujuan** (diterjemahkan dalam 5 bahasa: `EN`, `ID`, `JA`, `KO`, `ES`).
+- Mendukung penuh tujuan lokal, Shizuku (`Android/data`), dan folder SAF, lengkap dengan retry kata sandi (melanjutkan dari arsip yang gagal), dialog **Replace / Konflik**, dan perlindungan cache `pendingExtract`.
+
 ## 2.3.1 — 2026-12-26
 
 Rilis perbaikan **OpenZ 2.3.1** menyelesaikan bug penghapusan file di folder SAF, kegagalan ekstraksi arsip (termasuk 7Z solid & TAR), kegagalan kata sandi ZIP/7Z/RAR, serta menambahkan dialog **Ganti / Replace** lengkap di folder SAF maupun lokal.

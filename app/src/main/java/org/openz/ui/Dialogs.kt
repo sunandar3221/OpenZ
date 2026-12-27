@@ -654,7 +654,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
         containerColor = Color(0xFF1E1E24),
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text("OpenZ 2.3.1", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+            Text("OpenZ 2.3.2", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = textColor)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
