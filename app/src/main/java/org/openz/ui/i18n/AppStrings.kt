@@ -175,7 +175,8 @@ data class Strings(
     val clearCache: String,
     val openSystemFiles: String,
     val selectFile: String,
-    val selectFiles: String
+    val selectFiles: String,
+    val chooseDestinationFolder: String
 )
 
 private val EN = Strings(
@@ -333,7 +334,8 @@ private val EN = Strings(
     clearCache = "Clear cache",
     openSystemFiles = "Open Files",
     selectFile = "Select file",
-    selectFiles = "Select files"
+    selectFiles = "Select files",
+    chooseDestinationFolder = "Choose destination folder"
 )
 
 private val ID = Strings(
@@ -491,7 +493,8 @@ private val ID = Strings(
     clearCache = "Bersihkan cache",
     openSystemFiles = "Buka Files",
     selectFile = "Pilih file",
-    selectFiles = "Pilih file"
+    selectFiles = "Pilih file",
+    chooseDestinationFolder = "Pilih folder tujuan"
 )
 
 private val JA = Strings(
@@ -649,7 +652,8 @@ private val JA = Strings(
     clearCache = "キャッシュを消去",
     openSystemFiles = "ファイルを開く",
     selectFile = "ファイルを選択",
-    selectFiles = "ファイルを選択"
+    selectFiles = "ファイルを選択",
+    chooseDestinationFolder = "展開先フォルダを選択"
 )
 
 private val KO = Strings(
@@ -807,7 +811,8 @@ private val KO = Strings(
     clearCache = "캐시 지우기",
     openSystemFiles = "파일 앱 열기",
     selectFile = "파일 선택",
-    selectFiles = "파일 선택"
+    selectFiles = "파일 선택",
+    chooseDestinationFolder = "대상 폴더 선택"
 )
 
 private val ES = Strings(
@@ -965,7 +970,8 @@ private val ES = Strings(
     clearCache = "Borrar caché",
     openSystemFiles = "Abrir Archivos",
     selectFile = "Seleccionar archivo",
-    selectFiles = "Seleccionar archivos"
+    selectFiles = "Seleccionar archivos",
+    chooseDestinationFolder = "Elige la carpeta de destino"
 )
 
 fun stringsFor(lang: AppLanguage): Strings = when (lang) {

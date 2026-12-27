@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Archive
@@ -86,6 +88,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
@@ -191,7 +194,6 @@ sealed interface AppDialog {
     data class DeleteSingle(val entry: FsEntry) : AppDialog
     data class Properties(val entry: FsEntry) : AppDialog
     data object Compress : AppDialog
-    data object Extract : AppDialog
     data object Storages : AppDialog
     data object Plugins : AppDialog
 }
@@ -275,7 +277,7 @@ private fun OpenZAppContent(
     var tappedFile by remember { mutableStateOf<FsEntry?>(null) }
     var hasStorage by remember { mutableStateOf(hasStoragePermission(context)) }
 
-    val inMultiSelect = selectionMode != SelectionMode.NONE || state.selected.isNotEmpty()
+    val inMultiSelect = !state.inExtractPicker && (selectionMode != SelectionMode.NONE || state.selected.isNotEmpty())
 
     val openFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -365,7 +367,7 @@ private fun OpenZAppContent(
 
     val canGoBack = dialog != null || contextEntry != null || tappedFile != null || selectionActionsOpen ||
         activePopup != TopPopup.NONE || fabMenuOpen || textView != null || settingsOpen || aboutOpen ||
-        searching || inMultiSelect || state.inArchive || state.inSaf || File(state.dir).parentFile != null
+        searching || inMultiSelect || state.inExtractPicker || state.inArchive || state.inSaf || File(state.dir).parentFile != null
 
     BackHandler(enabled = canGoBack) {
         when {
@@ -386,6 +388,10 @@ private fun OpenZAppContent(
             inMultiSelect -> {
                 selectionMode = SelectionMode.NONE
                 vm.clearSelection()
+            }
+            state.inExtractPicker -> {
+                if (state.inSaf || File(state.dir).parentFile != null) vm.up()
+                else vm.cancelExtractPicker()
             }
             else -> vm.up()
         }
@@ -537,6 +543,36 @@ private fun OpenZAppContent(
                             activePopup = if (activePopup == TopPopup.VIEW_SORT) TopPopup.NONE else TopPopup.VIEW_SORT
                         }
                     )
+                } else if (state.inExtractPicker) {
+                    ExtractDestinationTopBar(
+                        state = state,
+                        overflowOpen = activePopup == TopPopup.OVERFLOW,
+                        onDismissPopup = { activePopup = TopPopup.NONE },
+                        onCancel = {
+                            activePopup = TopPopup.NONE
+                            vm.cancelExtractPicker()
+                        },
+                        onToggleStorageDropdown = {
+                            if (activePopup != TopPopup.STORAGE) vm.refreshStorages()
+                            activePopup = if (activePopup == TopPopup.STORAGE) TopPopup.NONE else TopPopup.STORAGE
+                        },
+                        onNewFolder = {
+                            activePopup = TopPopup.NONE
+                            dialog = AppDialog.NewFolder
+                        },
+                        onToggleViewSort = {
+                            activePopup = if (activePopup == TopPopup.VIEW_SORT) TopPopup.NONE else TopPopup.VIEW_SORT
+                        },
+                        onToggleOverflow = {
+                            activePopup = if (activePopup == TopPopup.OVERFLOW) TopPopup.NONE else TopPopup.OVERFLOW
+                        },
+                        onRefresh = vm::refresh,
+                        onSettings = {
+                            vm.refreshPrivilege()
+                            settingsOpen = true
+                        },
+                        onAbout = { aboutOpen = true }
+                    )
                 } else if (searching) {
                     SearchTopBar(
                         query = state.query,
@@ -635,6 +671,23 @@ private fun OpenZAppContent(
                     ) {
                         Icon(Icons.Filled.Check, contentDescription = s.select)
                     }
+                }
+            } else if (state.inExtractPicker) {
+                FloatingActionButton(
+                    onClick = {
+                        activePopup = TopPopup.NONE
+                        vm.confirmExtractHere()
+                    },
+                    shape = CircleShape,
+                    containerColor = Color(0xFF8C8CE0),
+                    contentColor = Color.White,
+                    elevation = FloatingActionButtonDefaults.elevation(6.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.KeyboardDoubleArrowDown,
+                        contentDescription = s.extractHere,
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
             } else if (inMultiSelect) {
                 FloatingActionButton(
@@ -742,10 +795,14 @@ private fun OpenZAppContent(
                         itemCount = filteredEntries.size
                     )
                 }
-                state.clipboard?.let { ClipboardBar(it, onClear = vm::clearClipboard) }
+                if (!state.inExtractPicker) {
+                    state.clipboard?.let { ClipboardBar(it, onClear = vm::clearClipboard) }
+                }
 
                 val onItemIconClick: (FsEntry) -> Unit = { entry ->
-                    if (pickerConfig != null) {
+                    if (state.inExtractPicker) {
+                        if (entry.isDirectory) vm.click(entry)
+                    } else if (pickerConfig != null) {
                         if (entry.isDirectory) {
                             vm.click(entry)
                         } else if (pickerConfig.allowMultiple) {
@@ -772,7 +829,9 @@ private fun OpenZAppContent(
                     }
                 }
                 val onItemRowClick: (FsEntry) -> Unit = { entry ->
-                    if (pickerConfig != null) {
+                    if (state.inExtractPicker) {
+                        if (entry.isDirectory) vm.click(entry)
+                    } else if (pickerConfig != null) {
                         if (entry.isDirectory) {
                             if (selectionMode == SelectionMode.ICON_ONLY) {
                                 selectionMode = SelectionMode.NONE
@@ -800,7 +859,9 @@ private fun OpenZAppContent(
                     }
                 }
                 val onItemLongClick: (FsEntry) -> Unit = { entry ->
-                    if (pickerConfig != null) {
+                    if (state.inExtractPicker) {
+                        // Ignore long-press while picking extract destination.
+                    } else if (pickerConfig != null) {
                         if (pickerConfig.allowMultiple && !entry.isDirectory) {
                             if (selectionMode == SelectionMode.NONE) selectionMode = SelectionMode.ICON_ONLY
                             vm.toggleSelect(entry.name)
@@ -1032,7 +1093,10 @@ private fun OpenZAppContent(
             },
             onExtract = {
                 selectionActionsOpen = false
-                dialog = AppDialog.Extract
+                selectionMode = SelectionMode.NONE
+                if (vm.beginExtractPickerFromSelection()) {
+                    Toast.makeText(context, s.chooseDestinationFolder, Toast.LENGTH_SHORT).show()
+                }
             },
             onRename = {
                 selectionActionsOpen = false
@@ -1100,9 +1164,9 @@ private fun OpenZAppContent(
             },
             onExtract = {
                 tappedFile = null
-                vm.clearSelection()
-                vm.toggleSelect(entry.name)
-                dialog = AppDialog.Extract
+                if (vm.beginExtractPicker(entry)) {
+                    Toast.makeText(context, s.chooseDestinationFolder, Toast.LENGTH_SHORT).show()
+                }
             },
             onCompressZip = {
                 tappedFile = null
@@ -1293,14 +1357,6 @@ private fun OpenZAppContent(
                 dialog = null
             }
         )
-        AppDialog.Extract -> ExtractDialog(
-            defaultDest = defaultExtractDest(state),
-            onDismiss = { dialog = null },
-            onConfirm = { dest, password ->
-                vm.extractTo(dest, password)
-                dialog = null
-            }
-        )
         AppDialog.Storages -> StoragesDialog(
             roots = vm.storageRoots(),
             onDismiss = { dialog = null },
@@ -1393,16 +1449,6 @@ private fun defaultArchiveName(state: BrowserUiState): String {
         state.inSaf -> state.safStack.lastOrNull()?.first?.ifBlank { "archive" } ?: "archive"
         state.dir.isNotEmpty() -> File(state.dir).name.ifEmpty { "archive" }
         else -> "archive"
-    }
-}
-
-private fun defaultExtractDest(state: BrowserUiState): String {
-    val archive = state.archive
-    return if (archive != null) {
-        val base = archive.sourceDir ?: File("/")
-        File(base, ArchiveFormat.stripExtension(archive.name)).absolutePath
-    } else {
-        state.dir
     }
 }
 
@@ -1533,6 +1579,127 @@ private fun BrowserTopBar(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExtractDestinationTopBar(
+    state: BrowserUiState,
+    overflowOpen: Boolean,
+    onDismissPopup: () -> Unit,
+    onCancel: () -> Unit,
+    onToggleStorageDropdown: () -> Unit,
+    onNewFolder: () -> Unit,
+    onToggleViewSort: () -> Unit,
+    onToggleOverflow: () -> Unit,
+    onRefresh: () -> Unit,
+    onSettings: () -> Unit,
+    onAbout: () -> Unit
+) {
+    val s = LocalStrings.current
+    val dirFile = File(state.dir)
+    val title = when {
+        state.inSaf -> state.safStack.lastOrNull()?.first ?: "SAF"
+        else -> dirFile.name.ifEmpty { "/" }
+    }
+    val subtitle = when {
+        state.inSaf -> {
+            val parentPath = state.safStack.dropLast(1).joinToString("/") { it.first }
+            if (parentPath.isEmpty()) "SAF" else "SAF/$parentPath"
+        }
+        else -> dirFile.parentFile?.absolutePath ?: "/"
+    }
+
+    Column {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = Color(0xFF252635),
+                titleContentColor = Color.White,
+                navigationIconContentColor = Color.White,
+                actionIconContentColor = Color.White
+            ),
+            navigationIcon = {
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Filled.Close, contentDescription = s.cancel)
+                }
+            },
+            title = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleStorageDropdown() }
+                        .padding(vertical = 4.dp)
+                ) {
+                    Text(
+                        text = title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = subtitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 13.sp,
+                            color = Color(0xFFC4C4D0),
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Canvas(modifier = Modifier.size(7.dp)) {
+                            val path = Path().apply {
+                                moveTo(size.width, 0f)
+                                lineTo(size.width, size.height)
+                                lineTo(0f, size.height)
+                                close()
+                            }
+                            drawPath(path, Color(0xFFC4C4D0))
+                        }
+                    }
+                }
+            },
+            actions = {
+                IconButton(onClick = onNewFolder) {
+                    Icon(Icons.Filled.AddCircleOutline, contentDescription = s.newFolder)
+                }
+                IconButton(onClick = onToggleViewSort) {
+                    Icon(Icons.Filled.ViewList, contentDescription = s.view)
+                }
+                Box {
+                    IconButton(onClick = onToggleOverflow) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                    }
+                    DropdownMenu(
+                        expanded = overflowOpen,
+                        onDismissRequest = onDismissPopup,
+                        modifier = Modifier
+                            .widthIn(min = 195.dp)
+                            .background(Color(0xFF252635))
+                    ) {
+                        OverflowItem(Icons.Filled.CreateNewFolder, s.newFolder) {
+                            onDismissPopup()
+                            onNewFolder()
+                        }
+                        OverflowItem(Icons.Filled.Refresh, s.refresh) {
+                            onDismissPopup()
+                            onRefresh()
+                        }
+                        OverflowItem(Icons.Filled.Settings, s.settings) {
+                            onDismissPopup()
+                            onSettings()
+                        }
+                        OverflowItem(Icons.Filled.Info, s.about) {
+                            onDismissPopup()
+                            onAbout()
+                        }
+                    }
+                }
+            }
+        )
+        HorizontalDivider(thickness = 1.5.dp, color = Color(0xFF8C8CE0))
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

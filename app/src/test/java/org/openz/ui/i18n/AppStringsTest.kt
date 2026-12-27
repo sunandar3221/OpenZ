@@ -46,6 +46,7 @@ class AppStringsTest {
             assertTrue("$lang.fileExistsTitle blank", s.fileExistsTitle.isNotBlank())
             assertTrue("$lang.folderExistsTitle blank", s.folderExistsTitle.isNotBlank())
             assertTrue("$lang.fileExistsMessage blank", s.fileExistsMessage("demo.txt").contains("demo.txt"))
+            assertTrue("$lang.chooseDestinationFolder blank", s.chooseDestinationFolder.isNotBlank())
         }
     }
 }

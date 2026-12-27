@@ -118,6 +118,16 @@ data class ProgressState(
 }
 
 @Immutable
+data class PendingExtract(
+    val archives: List<FsEntry> = emptyList(),
+    val archiveSource: ArchiveCopySource? = null,
+    val openArchiveFile: File? = null,
+    val openArchiveName: String? = null,
+    val openArchiveFormat: ArchiveFormat? = null,
+    val openArchivePassword: String? = null
+)
+
+@Immutable
 data class BrowserUiState(
     val dir: String,
     val entries: List<FsEntry> = emptyList(),
@@ -131,10 +141,12 @@ data class BrowserUiState(
     val shizukuAvailable: Boolean = false,
     val shizukuGranted: Boolean = false,
     val safStack: List<Pair<String, String>> = emptyList(),
-    val fileConflictPrompt: ConflictPromptState? = null
+    val fileConflictPrompt: ConflictPromptState? = null,
+    val pendingExtract: PendingExtract? = null
 ) {
     val inArchive: Boolean get() = archive != null
     val inSaf: Boolean get() = safStack.isNotEmpty() && archive == null
+    val inExtractPicker: Boolean get() = pendingExtract != null && archive == null
     val visibleEntries: List<FsEntry>
         get() {
             val q = query.trim()
@@ -1959,7 +1971,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.settings.autoCleanCache &&
             currentTask == null &&
             _ui.value.passwordPrompt == null &&
-            _ui.value.fileConflictPrompt == null
+            _ui.value.fileConflictPrompt == null &&
+            _ui.value.pendingExtract == null
         ) {
             val pending = synchronized(pendingCleanupFiles) {
                 if (pendingCleanupFiles.isEmpty()) emptyList()
@@ -2045,6 +2058,8 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         _editor.value?.absolutePath?.let(paths::add)
         _preview.value?.absolutePath?.let(paths::add)
         _ui.value.clipboard?.archiveSource?.archiveFile?.absolutePath?.let(paths::add)
+        _ui.value.pendingExtract?.archiveSource?.archiveFile?.absolutePath?.let(paths::add)
+        _ui.value.pendingExtract?.openArchiveFile?.absolutePath?.let(paths::add)
         activeImportPath?.let(paths::add)
         pendingPasswordCachePath?.let(paths::add)
         return paths
@@ -2408,19 +2423,386 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun extractTo(destDir: File, password: String?, cachedSaf: Map<String, File> = emptyMap()) {
+    private data class ExtractTarget(
+        val label: String,
+        val format: ArchiveFormat,
+        val localFile: File?,
+        val safEntry: FsEntry?
+    )
+
+    fun beginExtractPicker(entry: FsEntry): Boolean {
+        val fmt = entry.format ?: ArchiveFormat.detect(entry.name) ?: return false
+        _ui.update {
+            it.copy(
+                pendingExtract = PendingExtract(archives = listOf(entry.copy(format = fmt))),
+                selected = emptySet(),
+                query = ""
+            )
+        }
+        return true
+    }
+
+    fun beginExtractPickerFromSelection(): Boolean {
         val state = _ui.value
-        val archiveState = state.archive
-        data class ExtractTarget(val label: String, val format: ArchiveFormat, val localFile: File?, val safEntry: FsEntry?)
-        val targets: List<ExtractTarget> = if (archiveState != null) {
-            listOf(ExtractTarget(archiveState.displayName, archiveState.format, archiveState.file, null))
-        } else {
-            state.selection.mapNotNull { entry ->
-                val fmt = entry.format ?: return@mapNotNull null
-                if (isSafEntry(entry)) ExtractTarget(entry.name, fmt, cachedSaf[entry.path], entry)
-                else ExtractTarget(entry.name, fmt, entry.toFile(), null)
+        val archive = state.archive
+        if (archive != null) {
+            val pending = if (state.selection.isNotEmpty()) {
+                PendingExtract(
+                    archiveSource = ArchiveCopySource(
+                        archiveFile = archive.file,
+                        archiveName = archive.displayName,
+                        format = archive.format,
+                        password = archive.password,
+                        innerBase = archive.innerPath,
+                        entries = state.selection.map { it.path to it.isDirectory }
+                    )
+                )
+            } else {
+                PendingExtract(
+                    openArchiveFile = archive.file,
+                    openArchiveName = archive.displayName,
+                    openArchiveFormat = archive.format,
+                    openArchivePassword = archive.password
+                )
+            }
+            _ui.update {
+                it.copy(
+                    archive = null,
+                    pendingExtract = pending,
+                    selected = emptySet(),
+                    query = "",
+                    dir = if (it.safStack.isEmpty()) {
+                        archive.sourceDir?.takeIf { d -> d.isDirectory }?.absolutePath ?: it.dir
+                    } else {
+                        it.dir
+                    }
+                )
+            }
+            load()
+            return true
+        }
+        val archives = state.selection.mapNotNull { entry ->
+            val fmt = entry.format ?: ArchiveFormat.detect(entry.name) ?: return@mapNotNull null
+            entry.copy(format = fmt)
+        }
+        if (archives.isEmpty()) {
+            message("Select an archive first")
+            return false
+        }
+        _ui.update {
+            it.copy(
+                pendingExtract = PendingExtract(archives = archives),
+                selected = emptySet(),
+                query = ""
+            )
+        }
+        return true
+    }
+
+    fun cancelExtractPicker() {
+        _ui.update { it.copy(pendingExtract = null) }
+        if (_ui.value.settings.autoCleanCache) {
+            viewModelScope.launch(Dispatchers.IO) {
+                org.openz.core.fs.CacheCleaner.pruneOpenedAndTemp(context, activeCachePaths())
             }
         }
+    }
+
+    fun confirmExtractHere() {
+        val state = _ui.value
+        val pending = state.pendingExtract ?: return
+        _ui.update { it.copy(pendingExtract = null) }
+        val inSaf = state.inSaf
+        val safDestUri = if (inSaf) state.safStack.last().second else null
+        val localDestDir = File(state.dir)
+
+        val archSrc = pending.archiveSource
+        if (archSrc != null) {
+            extractArchiveSourceToDestination(
+                archSrc = archSrc,
+                destDir = if (inSaf) null else localDestDir,
+                destSafUriStr = safDestUri,
+                passwordOverride = null
+            )
+            return
+        }
+
+        val openFile = pending.openArchiveFile
+        val openFormat = pending.openArchiveFormat
+        if (openFile != null && openFormat != null) {
+            val openName = pending.openArchiveName ?: openFile.name
+            if (safDestUri != null) {
+                val dummyEntry = FsEntry(
+                    name = openName,
+                    path = "",
+                    isDirectory = false,
+                    size = openFile.length(),
+                    modified = openFile.lastModified(),
+                    kind = EntryKind.ARCHIVE,
+                    format = openFormat
+                )
+                extractSafArchiveToParent(
+                    entry = dummyEntry,
+                    format = openFormat,
+                    parentUriStr = safDestUri,
+                    subFolderName = null,
+                    password = pending.openArchivePassword,
+                    existingCache = openFile,
+                    ownsCache = false
+                )
+            } else {
+                extractTargetsToLocal(
+                    targets = listOf(ExtractTarget(openName, openFormat, openFile, null)),
+                    destDir = localDestDir,
+                    password = pending.openArchivePassword,
+                    fallbackPassword = pending.openArchivePassword,
+                    cachedSaf = emptyMap()
+                )
+            }
+            return
+        }
+
+        if (pending.archives.isEmpty()) return
+        if (safDestUri != null) {
+            extractArchivesToSaf(pending.archives, safDestUri)
+        } else {
+            val targets = pending.archives.mapNotNull { entry ->
+                val fmt = entry.format ?: ArchiveFormat.detect(entry.name) ?: return@mapNotNull null
+                if (isSafEntry(entry)) ExtractTarget(entry.name, fmt, null, entry)
+                else ExtractTarget(entry.name, fmt, entry.toFile(), null)
+            }
+            if (targets.isEmpty()) {
+                message("Select an archive first")
+                return
+            }
+            extractTargetsToLocal(targets, localDestDir, password = null, fallbackPassword = null, cachedSaf = emptyMap())
+        }
+    }
+
+    private fun extractArchiveSourceToDestination(
+        archSrc: ArchiveCopySource,
+        destDir: File?,
+        destSafUriStr: String?,
+        passwordOverride: String?
+    ) {
+        val usePw = passwordOverride ?: archSrc.password
+        if (destSafUriStr != null) {
+            val destUri = Uri.parse(destSafUriStr)
+            startTask("Extracting from ${archSrc.archiveName}") { task ->
+                val conflict = ConflictSession(task)
+                val tempDir = File(context.cacheDir, "saf-extract/${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    val extractErr = withContext(Dispatchers.IO) {
+                        runCatching {
+                            ArchiveService.extractSelected(
+                                archSrc.archiveFile, archSrc.format, usePw,
+                                archSrc.innerBase, archSrc.entries, tempDir,
+                                { d, c, t -> task.report(d, c, t) }, task.cancelled
+                            )
+                        }
+                    }
+                    val err = extractErr.exceptionOrNull()
+                    if (err is PasswordRequiredException || err is WrongPasswordException) {
+                        if (err is WrongPasswordException) message("Wrong password")
+                        pendingPasswordCachePath = archSrc.archiveFile.absolutePath
+                        pendingPasswordOwnsCache = false
+                        pendingPasswordAction = { pw ->
+                            extractArchiveSourceToDestination(archSrc, null, destSafUriStr, pw)
+                        }
+                        val prompt = if (err is WrongPasswordException) {
+                            "Wrong password — try again for ${archSrc.archiveName}"
+                        } else {
+                            "Password for ${archSrc.archiveName}"
+                        }
+                        _ui.update { it.copy(passwordPrompt = prompt) }
+                        return@startTask
+                    }
+                    val errors = ArrayList<String>(extractErr.getOrDefault(emptyList()))
+                    if (err != null) errors += (err.message ?: "Extract failed")
+                    if (errors.isEmpty() && !task.cancelled.get()) {
+                        withContext(Dispatchers.IO) {
+                            tempDir.listFiles()?.forEach { child ->
+                                if (!task.cancelled.get()) {
+                                    val res = SafStore.copyLocalToSaf(
+                                        context, child, destUri,
+                                        { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                                        onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
+                                    )
+                                    errors += res.errors
+                                }
+                            }
+                        }
+                    }
+                    when {
+                        task.cancelled.get() -> message("Cancelled")
+                        errors.isEmpty() -> message("Extracted from ${archSrc.archiveName}")
+                        else -> message("${errors.size} error(s)")
+                    }
+                } finally {
+                    tempDir.deleteRecursively()
+                }
+            }
+            return
+        }
+        val targetDir = destDir ?: return
+        startTask("Extracting from ${archSrc.archiveName}") { task ->
+            val conflict = ConflictSession(task)
+            val extractErr = withContext(Dispatchers.IO) {
+                runCatching {
+                    ArchiveService.extractSelected(
+                        archSrc.archiveFile, archSrc.format, usePw,
+                        archSrc.innerBase, archSrc.entries, targetDir,
+                        { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                        onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
+                    )
+                }
+            }
+            val err = extractErr.exceptionOrNull()
+            if (err is PasswordRequiredException || err is WrongPasswordException) {
+                if (err is WrongPasswordException) message("Wrong password")
+                pendingPasswordCachePath = archSrc.archiveFile.absolutePath
+                pendingPasswordOwnsCache = false
+                pendingPasswordAction = { pw ->
+                    extractArchiveSourceToDestination(archSrc, targetDir, null, pw)
+                }
+                val prompt = if (err is WrongPasswordException) {
+                    "Wrong password — try again for ${archSrc.archiveName}"
+                } else {
+                    "Password for ${archSrc.archiveName}"
+                }
+                _ui.update { it.copy(passwordPrompt = prompt) }
+                return@startTask
+            }
+            val errors = extractErr.getOrNull()
+            when {
+                task.cancelled.get() -> message("Cancelled")
+                errors == null -> message(err?.message ?: "Extract failed")
+                errors.isEmpty() -> message("Extracted to ${targetDir.absolutePath}")
+                else -> message("${errors.size} error(s)")
+            }
+        }
+    }
+
+    private fun extractArchivesToSaf(
+        entries: List<FsEntry>,
+        destSafUriStr: String,
+        password: String? = null,
+        cachedSaf: Map<String, File> = emptyMap()
+    ) {
+        if (entries.isEmpty()) return
+        startTask("Extracting") { task ->
+            val conflict = ConflictSession(task)
+            val destUri = Uri.parse(destSafUriStr)
+            val errors = ArrayList<String>()
+            val createdCaches = HashMap<String, File>(cachedSaf)
+            var keepCachesForRetry = false
+            try {
+                for ((idx, entry) in entries.withIndex()) {
+                    if (task.cancelled.get()) break
+                    val fmt = entry.format ?: ArchiveFormat.detect(entry.name) ?: continue
+                    val isSaf = isSafEntry(entry)
+                    val archive: File = if (isSaf) {
+                        val existing = createdCaches[entry.path]
+                        if (existing != null && existing.exists()) {
+                            existing
+                        } else {
+                            val copied = copySafEntryToCache(entry, task)
+                            if (task.cancelled.get()) break
+                            if (copied == null) {
+                                errors += "${entry.name}: cannot read"
+                                continue
+                            }
+                            createdCaches[entry.path] = copied
+                            copied
+                        }
+                    } else {
+                        val f = entry.toFile()
+                        val readable = if (f.canRead()) {
+                            f
+                        } else {
+                            withContext(Dispatchers.IO) { ShizukuShell.localCopy(context, f) }
+                        }
+                        if (readable == null) {
+                            errors += "${entry.name}: cannot read"
+                            continue
+                        }
+                        readable
+                    }
+
+                    val tempDir = File(context.cacheDir, "saf-extract/${System.nanoTime()}").apply { mkdirs() }
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                ArchiveService.extract(
+                                    archive, fmt, password, tempDir,
+                                    { d, c, t -> task.report(d, c, t) }, task.cancelled
+                                )
+                            }
+                        }
+                        val err = result.exceptionOrNull()
+                        if (err is PasswordRequiredException || err is WrongPasswordException) {
+                            keepCachesForRetry = true
+                            if (err is WrongPasswordException) message("Wrong password")
+                            val remaining = entries.drop(idx)
+                            val cacheSnapshot = HashMap(createdCaches)
+                            pendingPasswordCachePath = if (isSaf) archive.absolutePath else null
+                            pendingPasswordOwnsCache = isSaf
+                            pendingPasswordAction = { pw ->
+                                extractArchivesToSaf(remaining, destSafUriStr, pw, cacheSnapshot)
+                            }
+                            val prompt = if (err is WrongPasswordException) {
+                                "Wrong password — try again for ${entry.name}"
+                            } else {
+                                "Password for ${entry.name}"
+                            }
+                            _ui.update { it.copy(passwordPrompt = prompt) }
+                            return@startTask
+                        }
+                        if (err != null) {
+                            errors += "${entry.name}: ${err.message}"
+                            continue
+                        }
+                        errors += result.getOrNull().orEmpty()
+                        if (task.cancelled.get()) break
+                        withContext(Dispatchers.IO) {
+                            tempDir.listFiles()?.forEach { child ->
+                                if (!task.cancelled.get()) {
+                                    val res = SafStore.copyLocalToSaf(
+                                        context, child, destUri,
+                                        { d, c, t -> task.report(d, c, t) }, task.cancelled,
+                                        onConflict = { name, isDir -> conflict.resolveBlocking(name, isDir) }
+                                    )
+                                    errors += res.errors
+                                }
+                            }
+                        }
+                    } finally {
+                        tempDir.deleteRecursively()
+                    }
+                }
+                if (task.cancelled.get()) {
+                    message("Cancelled")
+                } else {
+                    _ui.update { it.copy(selected = emptySet()) }
+                    message(if (errors.isEmpty()) "Extracted" else "${errors.size} error(s)")
+                }
+            } finally {
+                if (!keepCachesForRetry) {
+                    for ((path, f) in createdCaches) {
+                        if (path.startsWith("content://")) deleteSafCacheFile(f)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractTargetsToLocal(
+        targets: List<ExtractTarget>,
+        destDir: File,
+        password: String?,
+        fallbackPassword: String?,
+        cachedSaf: Map<String, File>
+    ) {
         if (targets.isEmpty()) {
             message("Select an archive first")
             return
@@ -2431,7 +2813,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             val createdCaches = HashMap<String, File>(cachedSaf)
             var keepCachesForRetry = false
             try {
-                for (target in targets) {
+                for ((idx, target) in targets.withIndex()) {
                     if (task.cancelled.get()) break
                     val archive: File = if (target.safEntry != null) {
                         val existing = createdCaches[target.safEntry.path]
@@ -2465,7 +2847,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                             ArchiveService.extract(
                                 archive,
                                 target.format,
-                                password ?: archiveState?.password,
+                                password ?: fallbackPassword,
                                 destDir,
                                 { d, c, t -> task.report(d, c, t) },
                                 task.cancelled,
@@ -2477,10 +2859,13 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                         if (e is PasswordRequiredException || e is WrongPasswordException) {
                             keepCachesForRetry = true
                             if (e is WrongPasswordException) message("Wrong password")
+                            val remaining = targets.drop(idx)
                             val cacheSnapshot = HashMap(createdCaches)
                             pendingPasswordCachePath = if (target.safEntry != null) archive.absolutePath else null
                             pendingPasswordOwnsCache = target.safEntry != null
-                            pendingPasswordAction = { pw -> extractTo(destDir, pw, cacheSnapshot) }
+                            pendingPasswordAction = { pw ->
+                                extractTargetsToLocal(remaining, destDir, pw, fallbackPassword, cacheSnapshot)
+                            }
                             val prompt = if (e is WrongPasswordException) {
                                 "Wrong password — try again for ${target.label}"
                             } else {
@@ -2506,6 +2891,21 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    fun extractTo(destDir: File, password: String?, cachedSaf: Map<String, File> = emptyMap()) {
+        val state = _ui.value
+        val archiveState = state.archive
+        val targets: List<ExtractTarget> = if (archiveState != null) {
+            listOf(ExtractTarget(archiveState.displayName, archiveState.format, archiveState.file, null))
+        } else {
+            state.selection.mapNotNull { entry ->
+                val fmt = entry.format ?: return@mapNotNull null
+                if (isSafEntry(entry)) ExtractTarget(entry.name, fmt, cachedSaf[entry.path], entry)
+                else ExtractTarget(entry.name, fmt, entry.toFile(), null)
+            }
+        }
+        extractTargetsToLocal(targets, destDir, password, archiveState?.password, cachedSaf)
     }
 
     fun extractHere(password: String? = null) {
